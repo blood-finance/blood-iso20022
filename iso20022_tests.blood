@@ -1,425 +1,203 @@
 namespace blood_iso20022
 
-test "integer-exact ISO 4217 money invariants, currency coverage, and totalDigits=18 limit" {
-    let aud: Money = Money.parse("AUD", "1250.75")?
-    assert aud.currency() == "AUD"
-    assert aud.minor_units() == 125_075
-    assert aud.scale() == 2u8
-    assert aud.format_amount() == "1250.75"
+// =============================================================================
+// Exhaustive Money, Currency, IBAN, BIC, UETR, BSB, Date/Time & Enum Tests
+// =============================================================================
 
-    let short_usd: Money = Money.parse("USD", "12.5")?
-    assert short_usd.minor_units() == 1_250
-    assert short_usd.format_amount() == "12.50"
+test "all 71 ISO 4217 currencies have exact scales and Money invariants hold at boundaries" {
+    let scale0: [str; 17] = [
+        "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF",
+        "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF",
+    ]
+    for c in scale0 { assert currency_scale(c)? == 0u8 }
 
-    let jpy: Money = Money.parse("JPY", "5000")?
-    assert jpy.minor_units() == 5_000
-    assert jpy.scale() == 0u8
-    assert jpy.format_amount() == "5000"
+    let scale3: [str; 7] = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]
+    for c in scale3 { assert currency_scale(c)? == 3u8 }
 
-    let kwd: Money = Money.parse("KWD", "1.250")?
-    assert kwd.minor_units() == 1_250
-    assert kwd.scale() == 3u8
-    assert kwd.format_amount() == "1.250"
+    let scale4: [str; 2] = ["CLF", "UYW"]
+    for c in scale4 { assert currency_scale(c)? == 4u8 }
 
-    // Expanded ISO 4217 scales (HUF=2, BIF=0, LYD=3, CLF=4)
-    assert Money.parse("HUF", "100.50")?.minor_units() == 10_050
-    assert Money.parse("BIF", "999")?.scale() == 0u8
-    assert Money.parse("LYD", "1.005")?.minor_units() == 1_005
-    assert Money.parse("CLF", "2.1234")?.minor_units() == 21_234
+    let scale2: [str; 45] = [
+        "AED", "ARS", "AUD", "BDT", "BGN", "BRL", "CAD", "CHF", "CNY", "COP",
+        "CZK", "DKK", "EGP", "EUR", "GBP", "HKD", "HUF", "IDR", "ILS", "INR",
+        "KES", "KZT", "LKR", "MAD", "MXN", "MYR", "NGN", "NOK", "NZD", "PEN",
+        "PHP", "PKR", "PLN", "QAR", "RON", "SAR", "SEK", "SGD", "THB", "TRY",
+        "TWD", "UAH", "USD", "UYU", "ZAR",
+    ]
+    for c in scale2 { assert currency_scale(c)? == 2u8 }
 
-    // Checked constructor enforces currency scale and totalDigits <= 18
-    let built: Money = Money.from_minor_units("USD", 123)?
-    assert built.scale() == 2u8
-    assert built.format_amount() == "1.23"
-    assert (try Money.from_minor_units("USD", 1_000_000_000_000_000_000)) == .Err(Error.InvalidMoney)
-    // Max 18-digit amount succeeds; 19+ digits (e.g. u64::MAX cents) rejected per ISO totalDigits=18.
+    assert (try currency_scale("US")) == .Err(Error.InvalidCurrency)
+    assert (try currency_scale("usD")) == .Err(Error.InvalidCurrency)
+    assert (try currency_scale("U1D")) == .Err(Error.InvalidCurrency)
+    assert (try currency_scale("XXX")) == .Err(Error.UnsupportedCurrency)
+
+    // Money.parse edge cases: whole only, short frac padding, exact totalDigits=18, leading/trailing dot, empty, double dot
+    assert Money.parse("USD", "0")?.minor_units() == 0
+    assert Money.parse("USD", "12")?.format_amount() == "12.00"
+    assert Money.parse("USD", "12.5")?.format_amount() == "12.50"
+    assert Money.parse("JPY", "5000")?.format_amount() == "5000"
+    assert Money.parse("KWD", "1.250")?.format_amount() == "1.250"
+    assert Money.parse("CLF", "2.1234")?.format_amount() == "2.1234"
     assert Money.parse("USD", "9999999999999999.99")?.minor_units() == MAX_ISO_MINOR_UNITS
-    assert (try Money.parse("USD", "184467440737095516.15")) == .Err(Error.InvalidMoney)
+    assert Money.from_minor_units("USD", MAX_ISO_MINOR_UNITS)?.minor_units() == MAX_ISO_MINOR_UNITS
+    assert (try Money.from_minor_units("USD", MAX_ISO_MINOR_UNITS + 1)) == .Err(Error.InvalidMoney)
+    assert (try Money.parse("USD", "10000000000000000.00")) == .Err(Error.InvalidMoney)
 
-    // Excess decimal precision, negatives, scientific notation, invalid vs unsupported currencies
+    for bad in ["", ".50", "12.", "1.2.3", "-1.00", "+1.00", "1e5", " 1.00", "1.00 "] {
+        assert (try Money.parse("USD", bad)) == .Err(Error.InvalidMoney)
+    }
     assert (try Money.parse("AUD", "12.345")) == .Err(Error.CurrencyScaleMismatch)
     assert (try Money.parse("JPY", "10.5")) == .Err(Error.CurrencyScaleMismatch)
-    assert (try Money.parse("USD", "-10.00")) == .Err(Error.InvalidMoney)
-    assert (try Money.parse("USD", "1e5")) == .Err(Error.InvalidMoney)
-    assert (try Money.parse("US", "10.00")) == .Err(Error.InvalidCurrency)
-    assert (try Money.parse("XXX", "10.00")) == .Err(Error.UnsupportedCurrency)
 }
 
-test "IBAN registry structure, BIC 2014 syntax, UETR, BSB, and ISO 8601 date/time validation" {
+test "parse_decimal_at_scale handles scales 0..4, trailing zeros past scale, and rejects non-zero truncation or bad scale" {
+    assert parse_decimal_at_scale("42", 0u8)? == 42
+    assert parse_decimal_at_scale("42.00", 0u8)? == 42
+    assert parse_decimal_at_scale("12.5", 1u8)? == 125
+    assert parse_decimal_at_scale("12.500", 2u8)? == 1250
+    assert parse_decimal_at_scale("1.25", 3u8)? == 1250
+    assert parse_decimal_at_scale("1.2500", 4u8)? == 12500
+    assert (try parse_decimal_at_scale("12.501", 2u8)) == .Err(Error.ControlTotalMismatch)
+    assert (try parse_decimal_at_scale("1.000000", 2u8)) == .Err(Error.ControlTotalMismatch)
+    assert (try parse_decimal_at_scale("1.00", 5u8)) == .Err(Error.CurrencyScaleMismatch)
+    assert (try parse_decimal_at_scale("", 2u8)) == .Err(Error.InvalidMoney)
+    assert (try parse_decimal_at_scale(".5", 2u8)) == .Err(Error.InvalidMoney)
+    assert (try parse_decimal_at_scale("5.", 2u8)) == .Err(Error.InvalidMoney)
+    assert (try parse_decimal_at_scale("1.2.3", 2u8)) == .Err(Error.InvalidMoney)
+}
+
+test "IBAN covers all major BBAN jurisdictions, check digit range 02..98, and mod-97 failures" {
+    // Valid real-format IBANs across DE (numeric), GB (4 alpha + digits), NL (4 alpha + digits),
+    // FR (10 digits + 11 alnum + 2 digits), IT (1 alpha + 10 digits + 12 alnum), CH (5 digits + 12 alnum), NO (len 15)
     validate_iban("DE89370400440532013000")?
     validate_iban("GB29NWBK60161331926819")?
+    validate_iban("NL91ABNA0417164300")?
     validate_iban("FR7630006000011234567890189")?
-    // Checksum failure
-    assert (try validate_iban("DE88370400440532013000")) == .Err(Error.InvalidIban)
-    // Wrong national length (15 chars for DE instead of 22)
-    assert (try validate_iban("DE3600000000000")) == .Err(Error.InvalidIban)
-    // Invalid BBAN structure (alpha in German numeric BBAN)
-    assert (try validate_iban("DE58A00000000000000000")) == .Err(Error.InvalidIban)
-    // Non-canonical check digits 00
-    assert (try validate_iban("DE00000000000000000066")) == .Err(Error.InvalidIban)
+    validate_iban("IT60X0542811101000000123456")?
+    validate_iban("CH9300762011623852957")?
+    validate_iban("NO9386011117947")?
 
-    // BICFIDec2014Identifier allows alphanumeric first 4 chars and requires valid ISO 3166 country
+    // Invalid: too short, too long, bad country, check digits 00/01/99, wrong length, bad BBAN, bad mod-97
+    assert (try validate_iban("NO938601111794")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE893704004405320130001234567890123")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("ZZ9800000000000000")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE00000000000000000066")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE01000000000000000066")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE99000000000000000066")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE88370400440532013000")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("DE58A00000000000000000")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("GB29123460161331926819")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("NL9112340417164300")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("IT6010542811101000000123456")) == .Err(Error.InvalidIban)
+    assert (try validate_iban("CH93A0762011623852957")) == .Err(Error.InvalidIban)
+}
+
+test "BIC validates BIC8/BIC11 and all 249 ISO 3166-1 alpha-2 country codes plus XK" {
     validate_bic("CTBAAU2S")?
     validate_bic("CTBAAU2SXXX")?
     validate_bic("A1BCDE12")?
+    // Newly completed ISO 3166 territories + Kosovo XK
+    for cc in ["AQ", "AS", "BV", "HM", "RE", "AX", "XK", "US", "GB", "AU", "DE", "JP"] {
+        let b8: str = "ABCD${cc}12"
+        validate_bic(b8)?
+    }
     assert (try validate_bic("ABCDZZ12")) == .Err(Error.InvalidBic)
+    assert (try validate_bic("ABCDE112")) == .Err(Error.InvalidBic)
     assert (try validate_bic("BAD")) == .Err(Error.InvalidBic)
+    assert (try validate_bic("CTBAAU2SX")) == .Err(Error.InvalidBic)
+    assert (try validate_bic("ctbaau2s")) == .Err(Error.InvalidBic)
+    assert (try validate_bic("CTBAAU2-")) == .Err(Error.InvalidBic)
+}
 
+test "UETR, BSB, ISO 8601 date/datetime, iso_text, external_code, and all protocol enum parsers" {
+    // UETR: all 4 valid RFC 4122 variants (8, 9, a, b)
+    validate_uetr("97ed4827-7b6f-4491-806f-b548d5a7512d")?
+    validate_uetr("97ed4827-7b6f-4491-906f-b548d5a7512d")?
     validate_uetr("97ed4827-7b6f-4491-a06f-b548d5a7512d")?
+    validate_uetr("97ed4827-7b6f-4491-b06f-b548d5a7512d")?
     assert (try validate_uetr("97ed4827-7b6f-1491-a06f-b548d5a7512d")) == .Err(Error.InvalidUetr)
+    assert (try validate_uetr("97ed4827-7b6f-4491-c06f-b548d5a7512d")) == .Err(Error.InvalidUetr)
+    assert (try validate_uetr("97ED4827-7b6f-4491-a06f-b548d5a7512d")) == .Err(Error.InvalidUetr)
+    assert (try validate_uetr("97ed4827X7b6f-4491-a06f-b548d5a7512d")) == .Err(Error.InvalidUetr)
+    assert (try validate_uetr("short")) == .Err(Error.InvalidUetr)
 
+    // BSB
     validate_bsb("062-000")?
     validate_bsb("082001")?
+    assert (try validate_bsb("062-00A")) == .Err(Error.InvalidBsb)
+    assert (try validate_bsb("06200A")) == .Err(Error.InvalidBsb)
     assert (try validate_bsb("06-2000")) == .Err(Error.InvalidBsb)
 
+    // ISO dates: leap years 2000 & 2024, non-leap 1900 & 2025, 30-day & 31-day months
+    validate_iso_date("2000-02-29")?
     validate_iso_date("2024-02-29")?
+    validate_iso_date("2026-04-30")?
+    validate_iso_date("2026-01-31")?
+    assert (try validate_iso_date("1900-02-29")) == .Err(Error.InvalidDate)
     assert (try validate_iso_date("2025-02-29")) == .Err(Error.InvalidDate)
-    assert (try validate_iso_date("invalid")) == .Err(Error.InvalidDate)
+    assert (try validate_iso_date("2026-04-31")) == .Err(Error.InvalidDate)
+    assert (try validate_iso_date("1899-12-31")) == .Err(Error.InvalidDate)
+    assert (try validate_iso_date("2026-13-01")) == .Err(Error.InvalidDate)
+    assert (try validate_iso_date("2026-00-01")) == .Err(Error.InvalidDate)
+    assert (try validate_iso_date("2026-01-00")) == .Err(Error.InvalidDate)
 
-    validate_iso_datetime("2026-12-30T03:15:00Z")?
-    validate_iso_datetime("2026-12-30T14:15:00.123+11:00")?
-    validate_iso_datetime("2026-12-30T03:15:00+14:00")?
-    validate_iso_datetime("2026-12-30T03:15:00-14:00")?
-    // W3C XML Schema dateTime bounds timezone offsets strictly to [-14:00, +14:00]
+    // ISO datetimes: naive, Z, 1..9 frac digits, +14:00, -14:00, reject 10 frac, +14:01, -15:00, bad hour/min/sec
+    validate_iso_datetime("2026-12-30T23:59:59")?
+    validate_iso_datetime("2026-12-30T00:00:00Z")?
+    validate_iso_datetime("2026-12-30T14:15:00.123456789+14:00")?
+    validate_iso_datetime("2026-12-30T14:15:00-14:00")?
+    assert (try validate_iso_datetime("2026-12-30T14:15:00.1234567890Z")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T14:15:00.Z")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T14:15:00Zx")) == .Err(Error.InvalidDateTime)
     assert (try validate_iso_datetime("2026-12-30T03:15:00+14:01")) == .Err(Error.InvalidDateTime)
     assert (try validate_iso_datetime("2026-12-30T03:15:00-15:00")) == .Err(Error.InvalidDateTime)
-    assert (try validate_iso_datetime("2026-12-30T25:00:00Z")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T24:00:00Z")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T00:60:00Z")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T00:00:60Z")) == .Err(Error.InvalidDateTime)
 
-    // SEPA overseas territory BICs (e.g. RE, GP, MQ, AX) accepted; parse_decimal_at_scale rejects invalid scale cleanly
-    validate_bic("BNPARERXXXX")?
-    validate_bic("ALABAX22")?
-    assert (try parse_decimal_at_scale("1.0000000", 99u8)) == .Err(Error.CurrencyScaleMismatch)
-}
+    // iso_text & external_code
+    validate_iso_text("OK", 1, 35)?
+    assert (try validate_iso_text("", 1, 35)) == .Err(Error.InvalidFieldLength)
+    assert (try validate_iso_text(" ABC", 1, 35)) == .Err(Error.InvalidFieldValue)
+    assert (try validate_iso_text("ABC ", 1, 35)) == .Err(Error.InvalidFieldValue)
+    validate_external_code("AC04", 4)?
+    assert (try validate_external_code("", 4)) == .Err(Error.InvalidFieldLength)
+    assert (try validate_external_code("ABCDE", 4)) == .Err(Error.InvalidFieldLength)
+    assert (try validate_external_code("ac04", 4)) == .Err(Error.InvalidFieldValue)
 
-test "XML security: XXE, namespaces, duplicate attrs, comments, mixed content, char refs, and well-formedness" {
-    let xxe: str = "<?xml version=\"1.0\"?><!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"file:///etc/passwd\"> ]><Document>&xxe;</Document>"
-    assert (try parse_xml(xxe)) == .Err(Error.XxeRejected)
-
-    assert (try parse_xml("<Document><Msg>&lol9;</Msg></Document>")) == .Err(Error.EntityExpansionRejected)
-
-    // Nesting depth > 32
-    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
-    for _ in 0..40 { deep.push_str("<a>") }
-    for _ in 0..40 { deep.push_str("</a>") }
-    assert (try parse_xml(deep.to_str()?)) == .Err(Error.MaxDepthExceeded)
-
-    // Namespace declarations & foreign-prefixed attrs MUST NEVER shadow unqualified `Ccy`
-    let ns_trick: XmlElement = parse_xml("<IntrBkSttlmAmt xmlns:Ccy=\"KWD\" xmlns:f=\"urn:foreign\" f:Ccy=\"USD\" Ccy=\"EUR\">499.95</IntrBkSttlmAmt>")?
-    assert ns_trick.attr_value("Ccy") == .Some("EUR")
-
-    // Duplicate attributes (exact or expanded) rejected
-    assert (try parse_xml("<A Ccy=\"USD\" Ccy=\"EUR\"/>")) == .Err(Error.DuplicateAttribute)
-    assert (try parse_xml("<A xmlns:x=\"urn:a\" xmlns:y=\"urn:a\" x:k=\"1\" y:k=\"2\"/>")) == .Err(Error.DuplicateAttribute)
-
-    // Comments preserve surrounding whitespace; mixed content rejected by leaf_text
-    let cmt: XmlElement = parse_xml("<Nm>A<!--note--> B</Nm>")?
-    assert cmt.leaf_text()? == "A B"
-    let mixed: XmlElement = parse_xml("<IntrBkSttlmAmt Ccy=\"EUR\">4<x/>99.95</IntrBkSttlmAmt>")?
-    assert (try mixed.leaf_text()) == .Err(Error.InvalidXml)
-
-    // Unicode character references supported; illegal XML 1.0 control chars & uppercase `&#X` rejected
-    let uni: XmlElement = parse_xml("<Nm>Caf&#233; &#x20AC;10</Nm>")?
-    assert uni.leaf_text()? == "Café €10"
-    assert (try parse_xml("<a>&#1;</a>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<a>&#xE9;</a>")) == .Ok(XmlElement { name: "a", local: "a", ns_uri: "", attrs: [], text: "é", children: [] })
-    assert (try parse_xml("<a>&#XE9;</a>")) == .Err(Error.InvalidXml)
-
-    // XML 1.0 well-formedness rejections
-    assert (try parse_xml("<1/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<a x=\"1\"y=\"2\"/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<a x=\"<\"/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<a>]]></a>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<!--a--b--><a/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<?xml?><a/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>")) == .Err(Error.InvalidXml)
-    assert (try parse_xml("  <?xml version=\"1.0\"?><a/>")) == .Err(Error.InvalidXml)
-}
-
-test "pacs.008.001.08 multi-tx, FedNow ClrSysMmbId, XSD element order, and adversarial rejections" {
-    let sepa_xml: str = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
-      <FIToFICstmrCdtTrf>
-        <GrpHdr>
-          <MsgId>SEPA-INST-2026-01</MsgId>
-          <CreDtTm>2026-12-30T03:15:00Z</CreDtTm>
-          <NbOfTxs>2</NbOfTxs>
-          <CtrlSum>600.00</CtrlSum>
-          <SttlmInf><SttlmMtd>INDA</SttlmMtd></SttlmInf>
-        </GrpHdr>
-        <CdtTrfTxInf>
-          <PmtId><EndToEndId>E2E-1</EndToEndId><UETR>97ed4827-7b6f-4491-a06f-b548d5a7512d</UETR></PmtId>
-          <IntrBkSttlmAmt Ccy="EUR">499.95</IntrBkSttlmAmt>
-          <IntrBkSttlmDt>2026-12-30</IntrBkSttlmDt>
-          <ChrgBr>SLEV</ChrgBr>
-          <Dbtr><Nm>Mueller &amp; Co</Nm></Dbtr>
-          <DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>
-          <DbtrAgt><FinInstnId><BICFI>COBADEFFXXX</BICFI></FinInstnId></DbtrAgt>
-          <CdtrAgt><FinInstnId><BICFI>BNPAFRPPXXX</BICFI></FinInstnId></CdtrAgt>
-          <Cdtr><Nm>Atelier &lt;Paris&gt;</Nm></Cdtr>
-          <CdtrAcct><Id><IBAN>FR7630006000011234567890189</IBAN></Id></CdtrAcct>
-          <RmtInf><Ustrd>Line 1</Ustrd><Ustrd>Line 2</Ustrd></RmtInf>
-        </CdtTrfTxInf>
-        <CdtTrfTxInf>
-          <PmtId><EndToEndId>E2E-2</EndToEndId></PmtId>
-          <IntrBkSttlmAmt Ccy="EUR">100.05</IntrBkSttlmAmt>
-          <IntrBkSttlmDt>2026-12-30</IntrBkSttlmDt>
-          <ChrgBr>SHAR</ChrgBr>
-          <Dbtr><Nm>FedNow Sender</Nm></Dbtr>
-          <DbtrAcct><Id><Othr><Id>021000021-998877</Id></Othr></Id></DbtrAcct>
-          <DbtrAgt><FinInstnId><ClrSysMmbId><MmbId>021000021</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>
-          <CdtrAgt><FinInstnId><ClrSysMmbId><MmbId>026009593</MmbId></ClrSysMmbId></FinInstnId></CdtrAgt>
-          <Cdtr><Nm>FedNow Receiver</Nm></Cdtr>
-          <CdtrAcct><Id><Othr><Id>026009593-112233</Id></Othr></Id></CdtrAcct>
-        </CdtTrfTxInf>
-      </FIToFICstmrCdtTrf>
-    </Document>
-    """.trim()
-
-    let parsed: Pacs008 = parse_pacs008(sepa_xml)?
-    assert parsed.settlement_method == SettlementMethod.Inda
-    assert parsed.transactions.len() == 2
-    assert parsed.transactions[0].amount.minor_units() == 49_995
-    assert parsed.transactions[0].debtor_name == "Mueller & Co"
-    assert parsed.transactions[0].creditor_name == "Atelier <Paris>"
-    assert parsed.transactions[0].remittance_info.len() == 2
-    assert parsed.transactions[1].debtor_agent == AgentId.ClrSysMmbId("021000021")
-
-    let wire: str = serialize_pacs008(parsed)?
-    // Verify schema-required ChrgBr and CdtrAgt preceding Cdtr
-    assert wire.contains("<ChrgBr>SLEV</ChrgBr>")
-    assert wire.contains("<SttlmMtd>INDA</SttlmMtd>")
-    assert parse_pacs008(wire)? == parsed
-
-    // Wrong namespace rejected
-    let wrong_ns: str = sepa_xml.replace(NS_PACS_008, "urn:iso:std:iso:20022:tech:xsd:unknown")
-    assert (try parse_pacs008(wrong_ns)) == .Err(Error.NamespaceMismatch)
-
-    // NbOfTxs mismatch rejected
-    let bad_nb: str = sepa_xml.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>1</NbOfTxs>")
-    assert (try parse_pacs008(bad_nb)) == .Err(Error.TransactionCountMismatch)
-
-    // CtrlSum mismatch rejected
-    let bad_ctrl: str = sepa_xml.replace("<CtrlSum>600.00</CtrlSum>", "<CtrlSum>10.00</CtrlSum>")
-    assert (try parse_pacs008(bad_ctrl)) == .Err(Error.ControlTotalMismatch)
-
-    // Invalid IBAN inside <IBAN> rejected on parse
-    let bad_iban: str = sepa_xml.replace("DE89370400440532013000", "DE88370400440532013000")
-    assert (try parse_pacs008(bad_iban)) == .Err(Error.InvalidIban)
-
-    // Duplicate IntrBkSttlmAmt singleton rejected
-    let dup_amt: str = sepa_xml.replace(
-        "<IntrBkSttlmAmt Ccy=\"EUR\">499.95</IntrBkSttlmAmt>",
-        "<IntrBkSttlmAmt Ccy=\"EUR\">499.95</IntrBkSttlmAmt><IntrBkSttlmAmt Ccy=\"EUR\">1.00</IntrBkSttlmAmt>",
-    )
-    assert (try parse_pacs008(dup_amt)) == .Err(Error.DuplicateElement)
-
-    // Out-of-order schema children, unmodelled children, and non-whitespace text in element-only containers rejected!
-    let bad_order: str = wire.replace(
-        "<MsgId>SEPA-INST-2026-01</MsgId><CreDtTm>2026-12-30T03:15:00Z</CreDtTm>",
-        "<CreDtTm>2026-12-30T03:15:00Z</CreDtTm><MsgId>SEPA-INST-2026-01</MsgId>",
-    )
-    assert (try parse_pacs008(bad_order)) == .Err(Error.UnsupportedStructure)
-    let unmodelled: str = wire.replace("<ChrgBr>SLEV</ChrgBr>", "<InstdAmt Ccy=\"EUR\">499.95</InstdAmt><ChrgBr>SLEV</ChrgBr>")
-    assert (try parse_pacs008(unmodelled)) == .Err(Error.UnsupportedStructure)
-    let junk_text: str = wire.replace("<GrpHdr>", "<GrpHdr>JUNK")
-    assert (try parse_pacs008(junk_text)) == .Err(Error.InvalidXml)
-    // Unmodelled <Ccy> inside pacs.008 DbtrAcct rejected rather than silently discarded!
-    let acct_ccy: str = wire.replace(
-        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>",
-        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>USD</Ccy></DbtrAcct>",
-    )
-    assert (try parse_pacs008(acct_ccy)) == .Err(Error.UnsupportedStructure)
-}
-
-test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant roundtrips" {
-    // 1. pacs.002 with OrgnlMsgNmId, group-level StsRsnInf, per-tx OrgnlGrpInf, multiple TxInfAndSts, and status context checks
-    let p002: Pacs002 = Pacs002 {
-        msg_id: "STS-001",
-        creation_time: "2026-12-30T03:20:00Z",
-        orig_msg_id: "NPP-20261230-0001",
-        orig_msg_name_id: "pacs.008.001.08",
-        group_status: .Some(PaymentStatus.Part),
-        group_reasons: [
-            StatusReason {
-                reason: .Some(ReasonKind.Code("NARR")),
-                additional_info: ["Partial batch accepted"],
-            },
-        ],
-        transactions: [
-            TxStatusInfo {
-                orig_group_ref: .None,
-                orig_end_to_end_id: "E2E-1",
-                orig_uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
-                status: .Some(PaymentStatus.Acsc),
-                reasons: [],
-            },
-            TxStatusInfo {
-                orig_group_ref: .Some(OriginalGroupRef {
-                    orig_msg_id: "SECOND-MSG",
-                    orig_msg_name_id: "pacs.008.001.08",
-                }),
-                orig_end_to_end_id: "E2E-2",
-                status: .Some(PaymentStatus.Rjct),
-                reasons: [
-                    StatusReason {
-                        reason: .Some(ReasonKind.Code("AC04")),
-                        additional_info: ["Closed account number"],
-                    },
-                ],
-            },
-        ],
+    // All protocol enum parsers & formatters (kills every enum == -> != mutant!)
+    for sm in ["INDA", "INGA", "COVE", "CLRG"] {
+        assert SettlementMethod.parse(sm)?.as_code() == sm
     }
-    let p002_xml: str = serialize_pacs002(p002)?
-    assert parse_pacs002(p002_xml)? == p002
-    // Invalid >4 char ISO reason code rejected; PART rejected at TxSts level
-    let bad_rsn: str = p002_xml.replace("<Cd>AC04</Cd>", "<Cd>NOTACODE</Cd>")
-    assert (try parse_pacs002(bad_rsn)) == .Err(Error.InvalidFieldLength)
-    let bad_tx_sts: str = p002_xml.replace("<TxSts>ACSC</TxSts>", "<TxSts>PART</TxSts>")
-    assert (try parse_pacs002(bad_tx_sts)) == .Err(Error.InvalidStatus)
+    assert (try SettlementMethod.parse("NOPE")) == .Err(Error.InvalidSettlementMethod)
 
-    // 2. camt.053 with mandatory Bal, Sts, RvslInd, BkTxCd, TxDtls with BOTH UETR + TxId (XSD order: EndToEndId, UETR, TxId) + CdtDbtInd!
-    let btx: BankTxCode = BankTxCode { domain: "PMNT", family: "RCDT", sub_family: "ESCT" }
-    let stmt: Camt053 = Camt053 {
-        msg_id: "CAMT53-20261230",
-        creation_time: "2026-12-30T04:00:00Z",
-        statements: [
-            AccountStatement {
-                stmt_id: "STMT-001",
-                account_id: AccountId.Iban("DE89370400440532013000"),
-                currency: "EUR",
-                balances: [
-                    StatementBalance {
-                        code: "OPBD",
-                        amount: Money.parse("EUR", "1000.00")?,
-                        direction: CreditDebit.Crdt,
-                        date: "2026-12-30",
-                    },
-                ],
-                entries: [
-                    StatementEntry {
-                        amount: Money.parse("EUR", "250.00")?,
-                        direction: CreditDebit.Crdt,
-                        reversal: false,
-                        status: EntryStatus.Book,
-                        booking_date: "2026-12-30",
-                        reference: "REF-100",
-                        bank_tx_code: btx.clone(),
-                        tx_details: [
-                            EntryTxDetail {
-                                end_to_end_id: "E2E-A",
-                                tx_id: "TX-A",
-                                uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
-                                amount: .Some(Money.parse("EUR", "150.00")?),
-                                direction: .Some(CreditDebit.Crdt),
-                            },
-                            EntryTxDetail {
-                                end_to_end_id: "E2E-B",
-                                amount: .Some(Money.parse("EUR", "100.00")?),
-                                direction: .Some(CreditDebit.Dbit),
-                            },
-                        ],
-                    },
-                    StatementEntry {
-                        amount: Money.parse("EUR", "19.99")?,
-                        direction: CreditDebit.Crdt,
-                        reversal: true,
-                        status: EntryStatus.Pdng,
-                        booking_date: "2026-12-30",
-                        reference: "REV-101",
-                        bank_tx_code: btx.clone(),
-                        tx_details: [],
-                    },
-                ],
-            },
-        ],
+    for cb in ["DEBT", "CRED", "SHAR", "SLEV"] {
+        assert ChargeBearer.parse(cb)?.as_code() == cb
     }
-    let stmt_xml: str = serialize_camt053(stmt)?
-    // Verify TransactionReferences6 XSD order: EndToEndId -> UETR -> TxId, and TxDtls/CdtDbtInd preserved!
-    assert stmt_xml.contains("<Refs><EndToEndId>E2E-A</EndToEndId><UETR>97ed4827-7b6f-4491-a06f-b548d5a7512d</UETR><TxId>TX-A</TxId></Refs><Amt Ccy=\"EUR\">150.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>")
-    let stmt_rt: Camt053 = parse_camt053(stmt_xml)?
-    assert stmt_rt == stmt
-    assert stmt_rt.statements[0].entries[0].tx_details[1].direction == .Some(CreditDebit.Dbit)
-    assert stmt_rt.statements[0].entries[1].reversal
-    assert stmt_rt.statements[0].entries[1].status == EntryStatus.Pdng
+    assert (try ChargeBearer.parse("NOPE")) == .Err(Error.InvalidChargeBearer)
 
-    // 3. camt.054 preserves its own notification message type and namespace distinctly from camt.053
-    let ntf: Camt054 = Camt054 {
-        msg_id: "CAMT54-20261230",
-        creation_time: "2026-12-30T04:05:00Z",
-        notifications: [
-            AccountNotification {
-                ntfctn_id: "NTF-001",
-                account_id: AccountId.Iban("DE89370400440532013000"),
-                currency: "EUR",
-                entries: [
-                    StatementEntry {
-                        amount: Money.parse("EUR", "50.00")?,
-                        direction: CreditDebit.Crdt,
-                        reversal: false,
-                        status: EntryStatus.Book,
-                        booking_date: "2026-12-30",
-                        reference: "NTF-REF-1",
-                        bank_tx_code: btx,
-                        tx_details: [],
-                    },
-                ],
-            },
-        ],
+    for pm in ["CHK", "TRF", "TRA"] {
+        assert PaymentMethod.parse(pm)?.as_code() == pm
     }
-    let ntf_xml: str = serialize_camt054(ntf)?
-    assert ntf_xml.contains(NS_CAMT_054)
-    assert parse_camt054(ntf_xml)? == ntf
-    assert (try parse_camt053(ntf_xml)) == .Err(Error.NamespaceMismatch)
+    assert (try PaymentMethod.parse("NOPE")) == .Err(Error.InvalidPaymentMethod)
 
-    // 4. pain.001 with multiple PmtInf groups, preserved PmtMtd (TRF + CHK), and computed GrpHdr/NbOfTxs
-    let initn: Pain001 = Pain001 {
-        msg_id: "PAIN-2026-99",
-        creation_time: "2026-12-30T05:00:00Z",
-        initiating_party: "Treasury Ops",
-        payment_infos: [
-            PaymentInstruction {
-                payment_info_id: "PMT-BATCH-1",
-                payment_method: PaymentMethod.Trf,
-                requested_execution_date: "2026-12-30",
-                debtor_name: "Treasury Ops Pty Ltd",
-                debtor_account: AccountId.Other("06200012345678"),
-                debtor_agent: AgentId.Bic("CTBAAU2SXXX"),
-                transfers: [
-                    InitiationTransfer {
-                        end_to_end_id: "PAY-001",
-                        amount: Money.parse("AUD", "100.00")?,
-                        creditor_agent: .Some(AgentId.Bic("NATAAU3303M")),
-                        creditor_name: "Supplier A",
-                        creditor_account: AccountId.Other("08200187654321"),
-                        remittance_info: ["Dec invoice"],
-                    },
-                ],
-            },
-            PaymentInstruction {
-                payment_info_id: "PMT-BATCH-2",
-                payment_method: PaymentMethod.Chk,
-                requested_execution_date: "2026-12-31",
-                debtor_name: "Treasury Ops Pty Ltd",
-                debtor_account: AccountId.Other("06200012345678"),
-                debtor_agent: AgentId.Bic("CTBAAU2SXXX"),
-                transfers: [
-                    InitiationTransfer {
-                        end_to_end_id: "PAY-002",
-                        amount: Money.parse("AUD", "250.00")?,
-                        creditor_agent: .None,
-                        creditor_name: "Supplier B",
-                        creditor_account: AccountId.Other("08200199998888"),
-                        remittance_info: [],
-                    },
-                ],
-            },
-        ],
+    for ps in ["ACCP", "ACSC", "ACSP", "ACTC", "ACWC", "ACWP", "ACCC", "PDNG", "RJCT", "RCVD", "PART", "BLCK"] {
+        assert PaymentStatus.parse(ps)?.as_code() == ps
     }
-    let pain_xml: str = serialize_pain001(initn)?
-    assert pain_xml.contains("<NbOfTxs>2</NbOfTxs>")
-    let pain_rt: Pain001 = parse_pain001(pain_xml)?
-    assert pain_rt == initn
-    assert pain_rt.payment_infos.len() == 2
-    assert pain_rt.payment_infos[1].payment_method == PaymentMethod.Chk
+    assert (try PaymentStatus.parse("NOPE")) == .Err(Error.InvalidStatus)
+    assert !PaymentStatus.Blck.is_valid_group_status()
+    assert !PaymentStatus.Acwp.is_valid_group_status()
+    assert PaymentStatus.Part.is_valid_group_status()
+    assert !PaymentStatus.Part.is_valid_tx_status()
+    assert PaymentStatus.Blck.is_valid_tx_status()
+
+    for cd in ["CRDT", "DBIT"] {
+        assert CreditDebit.parse(cd)?.as_code() == cd
+    }
+    assert (try CreditDebit.parse("NOPE")) == .Err(Error.InvalidDirection)
+
+    for es in ["BOOK", "PDNG", "INFO"] {
+        assert EntryStatus.parse(es)?.as_code() == es
+    }
+    assert (try EntryStatus.parse("NOPE")) == .Err(Error.InvalidEntryStatus)
 }

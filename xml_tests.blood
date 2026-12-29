@@ -1,0 +1,248 @@
+namespace blood_iso20022
+
+// =============================================================================
+// Exhaustive XML 1.0 + Namespaces Security, Budget, UTF-8 & Fuzzing Tests
+// =============================================================================
+
+test "local_name, find_unique_path, attr_value, and namespace mismatch checks" {
+    assert local_name("MsgId") == "MsgId"
+    assert local_name("ns:MsgId") == "MsgId"
+    assert local_name("p:a") == "a"
+
+    let el: XmlElement = parse_xml("<Doc xmlns=\"urn:a\" xmlns:b=\"urn:b\"><Child>ok</Child><b:Other>x</b:Other><Empty>   </Empty></Doc>")?
+    let empty_path: Vec<str> = []
+    assert el.find_unique_path("urn:a", empty_path)?.is_none()
+    assert el.find_unique_path("urn:a", ["Child"])?.is_some()
+    assert el.find_unique_path("urn:a", ["Missing"])?.is_none()
+    assert (try el.child_unique("urn:a", "Other")) == .Err(Error.NamespaceMismatch)
+    assert (try el.children_matching("urn:a", "Other")) == .Err(Error.NamespaceMismatch)
+    assert (try el.validate_container("urn:a", ["Child", "Other", "Empty"])) == .Err(Error.NamespaceMismatch)
+    assert (try el.require_text("urn:a", ["Empty"])) == .Err(Error.MissingElement)
+    assert (try el.optional_text("urn:a", ["Empty"])) == .Err(Error.InvalidFieldValue)
+
+    // Foreign-prefixed attribute f:Ccy MUST NOT match unqualified attr_value("Ccy") even when unqualified Ccy is absent!
+    let f_only: XmlElement = parse_xml("<Amt xmlns:f=\"urn:f\" f:Ccy=\"USD\">10.00</Amt>")?
+    assert f_only.attr_value("Ccy").is_none()
+    let both: XmlElement = parse_xml("<Amt xmlns:Ccy=\"KWD\" xmlns:f=\"urn:f\" f:Ccy=\"USD\" Ccy=\"EUR\">10.00</Amt>")?
+    assert both.attr_value("Ccy") == .Some("EUR")
+}
+
+test "XML hard budgets: exact MAX_XML_DEPTH=32, MAX_XML_ATTRS=32, MAX_XML_NAME_LEN=256, MAX_XML_NODES, MAX_XML_BYTES" {
+    // 1. Exact MAX_XML_DEPTH (32 nested elements: depths 0..31) succeeds; 33 fails MaxDepthExceeded!
+    let d32: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..MAX_XML_DEPTH { d32.push_str("<a>") }
+    for _ in 0..MAX_XML_DEPTH { d32.push_str("</a>") }
+    let _ = parse_xml(d32.to_str()?)?
+
+    let d33: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..(MAX_XML_DEPTH + 1) { d33.push_str("<a>") }
+    for _ in 0..(MAX_XML_DEPTH + 1) { d33.push_str("</a>") }
+    assert (try parse_xml(d33.to_str()?)) == .Err(Error.MaxDepthExceeded)
+
+    // 2. Exact MAX_XML_ATTRS_PER_ELEM (32) succeeds; 33 fails ResourceLimitExceeded!
+    let a32: std.bytes.Bytes = std.bytes.Bytes.new()
+    a32.push_str("<r")
+    for i in 0..MAX_XML_ATTRS_PER_ELEM {
+        a32.push_str(" a")
+        a32.push_u64(i)
+        a32.push_str("=\"1\"")
+    }
+    a32.push_str("/>")
+    assert parse_xml(a32.to_str()?)?.attrs.len() == MAX_XML_ATTRS_PER_ELEM
+    let a33: std.bytes.Bytes = std.bytes.Bytes.new()
+    a33.push_str("<r")
+    for i in 0..(MAX_XML_ATTRS_PER_ELEM + 1) {
+        a33.push_str(" a")
+        a33.push_u64(i)
+        a33.push_str("=\"1\"")
+    }
+    a33.push_str("/>")
+    assert (try parse_xml(a33.to_str()?)) == .Err(Error.ResourceLimitExceeded)
+
+    // 3. Exact MAX_XML_NAME_LEN (256) succeeds; 257 fails ResourceLimitExceeded!
+    let n256: std.bytes.Bytes = std.bytes.Bytes.new()
+    n256.push_byte('<')
+    for _ in 0..MAX_XML_NAME_LEN { n256.push_byte('a') }
+    n256.push_str("/>")
+    assert parse_xml(n256.to_str()?)?.local.len() == MAX_XML_NAME_LEN
+    let n257: std.bytes.Bytes = std.bytes.Bytes.new()
+    n257.push_byte('<')
+    for _ in 0..(MAX_XML_NAME_LEN + 1) { n257.push_byte('a') }
+    n257.push_str("/>")
+    assert (try parse_xml(n257.to_str()?)) == .Err(Error.ResourceLimitExceeded)
+
+    // 4. Exact MAX_XML_NODES (16384 = root + 16383 children) succeeds; +1 fails ResourceLimitExceeded!
+    let many_ok: std.bytes.Bytes = std.bytes.Bytes.with_capacity(66_000)
+    many_ok.push_str("<r>")
+    for _ in 0..(MAX_XML_NODES - 1) { many_ok.push_str("<a/>") }
+    many_ok.push_str("</r>")
+    assert parse_xml(many_ok.to_str()?)?.children.len() == MAX_XML_NODES - 1
+    let many_over: std.bytes.Bytes = std.bytes.Bytes.with_capacity(66_010)
+    many_over.push_str("<r>")
+    for _ in 0..MAX_XML_NODES { many_over.push_str("<a/>") }
+    many_over.push_str("</r>")
+    assert (try parse_xml(many_over.to_str()?)) == .Err(Error.ResourceLimitExceeded)
+
+    // 5. MAX_XML_BYTES exact vs +1
+    let over_bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MAX_XML_BYTES + 16)
+    over_bytes.push_str("<a>")
+    for _ in 0..MAX_XML_BYTES { over_bytes.push_byte('x') }
+    over_bytes.push_str("</a>")
+    assert (try parse_xml(over_bytes.to_str()?)) == .Err(Error.ResourceLimitExceeded)
+}
+
+test "XML DTD/XXE/entity rejection covers DOCTYPE, ENTITY, ELEMENT, ATTLIST (mixed case)" {
+    assert (try parse_xml("<?xml version=\"1.0\"?><!DOCTYPE foo><a/>")) == .Err(Error.XxeRejected)
+    assert (try parse_xml("<!doctype foo><a/>")) == .Err(Error.XxeRejected)
+    assert (try parse_xml("<!ENTITY x \"y\"><a/>")) == .Err(Error.EntityExpansionRejected)
+    assert (try parse_xml("<!entity x \"y\"><a/>")) == .Err(Error.EntityExpansionRejected)
+    assert (try parse_xml("<!ELEMENT a EMPTY><a/>")) == .Err(Error.XxeRejected)
+    assert (try parse_xml("<!ATTLIST a x CDATA #IMPLIED><a/>")) == .Err(Error.XxeRejected)
+    assert (try parse_xml("<a>&unknown;</a>")) == .Err(Error.EntityExpansionRejected)
+}
+
+test "XML UTF-8 Char validation covers 1/2/3/4-byte boundaries, overlongs, surrogates, and bad continuations" {
+    // Valid XML 1.0 Char boundaries via character references (hex lower a..f, upper A..F, decimal 0..9 + 0x10FFFF)
+    let ok_refs: XmlElement = parse_xml("<a>&#x9;&#xA;&#xD;&#x20;&#x7F;&#x80;&#x7FF;&#x800;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;&#1114111;&#x61;&#x66;&#48;&#57;</a>")?
+    assert ok_refs.text.len() > 10
+    // Re-validating the serialized UTF-8 exercises every 1/2/3/4-byte decode branch!
+    let ok_bytes: [u8] = ok_refs.text
+    validate_xml_utf8_chars(ok_bytes)?
+
+    // Duplicate attributes (exact AND namespace-expanded) MUST fail DuplicateAttribute!
+    assert (try parse_xml("<A Ccy=\"USD\" Ccy=\"EUR\"/>")) == .Err(Error.DuplicateAttribute)
+    assert (try parse_xml("<A xmlns:x=\"urn:a\" xmlns:y=\"urn:a\" x:k=\"1\" y:k=\"2\"/>")) == .Err(Error.DuplicateAttribute)
+    // Encoding length mismatch & wrong char in XML declaration
+    assert (try parse_xml("<?xml version=\"1.0\" encoding=\"UTF-88\"?><a/>")) == .Err(Error.InvalidXml)
+    assert (try parse_xml("<?xml version=\"1.0\" encoding=\"UTF-9\"?><a/>")) == .Err(Error.InvalidXml)
+    // Tag starting with 'Z' exercises <= 'Z' boundary in is_name_start_char
+    let _ = parse_xml("<Z/>")?
+
+    // Forbidden XML 1.0 code points via char refs: 0x00, 0x01, 0x1F, 0xD800, 0xDFFF, 0xFFFE, 0xFFFF, 0x110000
+    for bad_ref in [
+        "<a>&#0;</a>", "<a>&#1;</a>", "<a>&#x1F;</a>", "<a>&#xD800;</a>",
+        "<a>&#xDFFF;</a>", "<a>&#xFFFE;</a>", "<a>&#xFFFF;</a>",
+        "<a>&#x110000;</a>", "<a>&#1114112;</a>", "<a>&#x;</a>", "<a>&#xG;</a>", "<a>&#a;</a>", "<a>&#XE9;</a>",
+    ] {
+        assert (try parse_xml(bad_ref)) == .Err(Error.InvalidXml)
+    }
+
+    // Direct UTF-8 byte validation: invalid ASCII control, overlongs, truncated sequences, bad continuation bytes
+    assert (try validate_xml_utf8_chars(b"\x01")) == .Err(Error.InvalidXml)
+    assert (try validate_xml_utf8_chars(b"\xC2")) == .Err(Error.InvalidXml) // truncated 2B
+    assert (try validate_xml_utf8_chars(b"\xC2\x20")) == .Err(Error.InvalidXml) // bad cont 2B
+    assert (try validate_xml_utf8_chars(b"\xC0\xAF")) == .Err(Error.InvalidXml) // overlong 2B
+    assert (try validate_xml_utf8_chars(b"\xE0\xA0")) == .Err(Error.InvalidXml) // truncated 3B
+    assert (try validate_xml_utf8_chars(b"\xE0\x20\x80")) == .Err(Error.InvalidXml) // bad cont1 3B
+    assert (try validate_xml_utf8_chars(b"\xE0\xA0\x20")) == .Err(Error.InvalidXml) // bad cont2 3B
+    assert (try validate_xml_utf8_chars(b"\xE0\x80\xAF")) == .Err(Error.InvalidXml) // overlong 3B
+    assert (try validate_xml_utf8_chars(b"\xED\xA0\x80")) == .Err(Error.InvalidXml) // UTF-16 surrogate
+    assert (try validate_xml_utf8_chars(b"\xF0\x90\x80")) == .Err(Error.InvalidXml) // truncated 4B
+    assert (try validate_xml_utf8_chars(b"\xF0\x20\x80\x80")) == .Err(Error.InvalidXml) // bad cont1 4B
+    assert (try validate_xml_utf8_chars(b"\xF0\x90\x20\x80")) == .Err(Error.InvalidXml) // bad cont2 4B
+    assert (try validate_xml_utf8_chars(b"\xF0\x90\x80\x20")) == .Err(Error.InvalidXml) // bad cont3 4B
+    assert (try validate_xml_utf8_chars(b"\xF0\x80\x80\xAF")) == .Err(Error.InvalidXml) // overlong 4B
+    assert (try validate_xml_utf8_chars(b"\xF4\x90\x80\x80")) == .Err(Error.InvalidXml) // > U+10FFFF
+    assert (try validate_xml_utf8_chars(b"\xFF")) == .Err(Error.InvalidXml) // invalid lead byte
+}
+
+test "XML prolog, BOM, encoding, standalone, comments, CDATA, entities, namespaces, and truncation edge cases" {
+    // 1. Valid BOM + full XML declaration (single & double quotes, lowercase utf-8, standalone yes & no)
+    let bom_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    bom_buf.push_byte(0xEFu8)
+    bom_buf.push_byte(0xBBu8)
+    bom_buf.push_byte(0xBFu8)
+    bom_buf.push_str("<?xml version='1.0' encoding='utf-8' standalone='yes'?><!--ok--><a xml:lang='en' k='&amp;&lt;&gt;&quot;&apos;&#x61;&#x46;&#48;&#57;'><![CDATA[x<y&z]]></a>")
+    let bom_el: XmlElement = parse_xml(bom_buf.to_str()?)?
+    assert bom_el.text == "x<y&z"
+    assert bom_el.attr_value("k") == .Some("&<>\"'aF09")
+
+    let _ = parse_xml("<?xml version=\"1.0\" standalone=\"no\"?><a/>")?
+    // Attribute values CAN contain `]]>` (unlike element character data)
+    let cdata_attr: XmlElement = parse_xml("<a v=\"]]>\"/>")?
+    assert cdata_attr.attr_value("v") == .Some("]]>")
+    // Element with valid NameChars (digits 0..9, '-', '.', '_', 'a'..'z', 'A'..'Z')
+    let _ = parse_xml("<_Az-09.tag/>")?
+
+    // 2. Invalid prologs & declarations
+    for bad_prolog in [
+        "<?xml", "<?xml?><a/>", "<?xml version=\"1.1\"?><a/>",
+        "<?xml encoding=\"UTF-8\"?><a/>",
+        "<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" encoding=\"UTF-8\"?><a/>",
+        "<?xml version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"?><a/>",
+        "<?xml version=\"1.0\" standalone=\"maybe\"?><a/>",
+        "<?xml version=\"1.0\" standalone=\"yes\" standalone=\"no\"?><a/>",
+        "<?xml version \"1.0\"?><a/>",
+        "<?xml version=1.0?><a/>",
+        "<?xml version=\"1.<0\"?><a/>",
+        "<?xml version=\"1.&0\"?><a/>",
+        "<?xml version=\"1.0",
+        "<?pi foo?><a/>",
+        "  <?xml version=\"1.0\"?><a/>",
+        "<a><?pi foo?></a>",
+    ] {
+        assert (try parse_xml(bad_prolog)) == .Err(Error.InvalidXml)
+    }
+
+    // 3. Namespace errors (duplicate default xmlns, duplicate prefix, reserved xml/xmlns, empty prefix URI, unbound prefix)
+    assert (try parse_xml("<a xmlns=\"u1\" xmlns=\"u2\"/>")) == .Err(Error.DuplicateAttribute)
+    assert (try parse_xml("<a xmlns:p=\"u1\" xmlns:p=\"u2\"/>")) == .Err(Error.DuplicateAttribute)
+    assert (try parse_xml("<a xmlns:xml=\"u1\"/>")) == .Err(Error.InvalidXml)
+    assert (try parse_xml("<a xmlns:xmlns=\"u1\"/>")) == .Err(Error.InvalidXml)
+    assert (try parse_xml("<a xmlns:p=\"\"/>")) == .Err(Error.InvalidXml)
+    assert (try parse_xml("<p:a/>")) == .Err(Error.NamespaceMismatch)
+
+    // 4. QName, comment, CDATA, entity, attribute & truncation well-formedness rejections
+    for bad_xml in [
+        "", "   ", "<", "<a", "<a ", "<a/", "<a x", "<a x=", "<a x=\"1", "<a x=1/>",
+        "<a>", "<a></", "<a></a", "<a></b>", "<a></a x>", "<a/>trailing",
+        "<a:b:c/>", "<a:/>", "<a:1/>", "<1a/>", "<a x=\"1\"y=\"2\"/>", "<a x=\"<\"/>",
+        "<!--unclosed", "<!--a--b--><a/>", "<!---><a/>",
+        "<a><![CDATA[unclosed</a>", "<a>]]></a>",
+        "<a>&amp</a>", "<a>&abcdefghijklmnopq;</a>",
+    ] {
+        assert (try parse_xml(bad_xml)) == .Err(Error.InvalidXml)
+    }
+
+    // 5. push_xml_escaped escapes all 5 XML characters and rejects illegal control char
+    let esc: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_xml_escaped(mut esc, "a&b<c>d\"e'f")?
+    assert esc.to_str()? == "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+    let bad_esc: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try push_xml_escaped(mut bad_esc, "\x01")) == .Err(Error.InvalidXml)
+}
+
+test "seeded fuzz: parse_xml and all 5 ISO 20022 message parsers never panic on arbitrary bytes" (seed: u64, mut t: std.Tape) {
+    let n: u64 = t.pick(160)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..n {
+        let choice: u64 = t.pick(16)
+        if choice == 0 { buf.push_byte('<') }
+        else if choice == 1 { buf.push_byte('>') }
+        else if choice == 2 { buf.push_byte('/') }
+        else if choice == 3 { buf.push_byte('&') }
+        else if choice == 4 { buf.push_byte(';') }
+        else if choice == 5 { buf.push_byte('"') }
+        else if choice == 6 { buf.push_byte('=') }
+        else if choice == 7 { buf.push_byte(':') }
+        else if choice == 8 { buf.push_byte('!') }
+        else if choice == 9 { buf.push_byte('?') }
+        else if choice == 10 { buf.push_byte('#') }
+        else if choice == 11 { buf.push_byte('-') }
+        else { buf.push_byte((t.pick(96) + 32).to_u8()) }
+    }
+    let s: str = buf.to_str() ?? ""
+    let _ = try parse_xml(s)
+    let _ = try parse_pacs008(s)
+    let _ = try parse_pacs002(s)
+    let _ = try parse_camt053(s)
+    let _ = try parse_camt054(s)
+    let _ = try parse_pain001(s)
+    let _ = try validate_iban(s)
+    let _ = try validate_bic(s)
+    let _ = try validate_uetr(s)
+    let _ = try validate_iso_datetime(s)
+    assert seed < std.u64.MAX
+}

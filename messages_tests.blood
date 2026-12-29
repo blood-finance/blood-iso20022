@@ -1,0 +1,310 @@
+namespace blood_iso20022
+
+// =============================================================================
+// Exhaustive 5-Schema ISO 20022 Message Roundtrip & Negative Rejection Tests
+// =============================================================================
+
+priv fn sample_pacs008_msg() -> Pacs008 fails { Error } {
+    Pacs008 {
+        msg_id: "SEPA-INST-2026-01",
+        creation_time: "2026-12-30T03:15:00Z",
+        settlement_method: SettlementMethod.Inda,
+        transactions: [
+            CreditTransferTx {
+                end_to_end_id: "E2E-1",
+                tx_id: "TX-1",
+                uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
+                amount: Money.parse("EUR", "499.95")?,
+                settlement_date: "2026-12-30",
+                charge_bearer: ChargeBearer.Slev,
+                debtor_name: "Mueller & Co",
+                debtor_account: AccountId.Iban("DE89370400440532013000"),
+                debtor_agent: AgentId.Bic("COBADEFFXXX"),
+                creditor_agent: AgentId.Bic("BNPAFRPPXXX"),
+                creditor_name: "Atelier <Paris>",
+                creditor_account: AccountId.Iban("FR7630006000011234567890189"),
+                remittance_info: ["Line 1", "Line 2"],
+            },
+            CreditTransferTx {
+                end_to_end_id: "E2E-2",
+                amount: Money.parse("EUR", "100.05")?,
+                settlement_date: "2026-12-30",
+                charge_bearer: ChargeBearer.Shar,
+                debtor_name: "FedNow Sender",
+                debtor_account: AccountId.Other("021000021-998877"),
+                debtor_agent: AgentId.ClrSysMmbId("021000021"),
+                creditor_agent: AgentId.ClrSysMmbId("026009593"),
+                creditor_name: "FedNow Receiver",
+                creditor_account: AccountId.Other("026009593-112233"),
+                remittance_info: [],
+            },
+        ],
+    }
+}
+
+test "pacs.008.001.08 full roundtrip, group IntrBkSttlmDt inheritance, CtrlSum, and every rejection guard" {
+    let msg: Pacs008 = sample_pacs008_msg()?
+    let wire: str = serialize_pacs008(msg)?
+    assert parse_pacs008(wire)? == msg
+
+    // Root checks: wrong root tag, extra root text, extra root child
+    assert (try parse_pacs008("<NotDoc xmlns=\"${NS_PACS_008}\"><FIToFICstmrCdtTrf/></NotDoc>")) == .Err(Error.UnsupportedMessage)
+    assert (try parse_pacs008(wire.replace("<Document xmlns=\"${NS_PACS_008}\">", "<Document xmlns=\"${NS_PACS_008}\">JUNK"))) == .Err(Error.UnsupportedStructure)
+    assert (try parse_pacs008(wire.replace("</Document>", "<Extra/></Document>"))) == .Err(Error.UnsupportedStructure)
+
+    // Exclusive choices: IBAN + Othr, BICFI + ClrSysMmbId
+    let both_acct: str = wire.replace(
+        "<IBAN>DE89370400440532013000</IBAN>",
+        "<IBAN>DE89370400440532013000</IBAN><Othr><Id>123</Id></Othr>",
+    )
+    assert (try parse_pacs008(both_acct)) == .Err(Error.UnsupportedStructure)
+    let both_agt: str = wire.replace(
+        "<BICFI>COBADEFFXXX</BICFI>",
+        "<BICFI>COBADEFFXXX</BICFI><ClrSysMmbId><MmbId>021000021</MmbId></ClrSysMmbId>",
+    )
+    assert (try parse_pacs008(both_agt)) == .Err(Error.UnsupportedStructure)
+
+    // Zero settlement amount rejected on BOTH parse and serialize!
+    assert (try parse_pacs008(wire.replace(">499.95<", ">0.00<"))) == .Err(Error.InvalidMoney)
+    let zero_msg: Pacs008 = Pacs008 {
+        transactions: [CreditTransferTx { amount: Money.parse("EUR", "0.00")?, ..msg.transactions[0].clone() }],
+        ..msg.clone()
+    }
+    assert (try serialize_pacs008(zero_msg)) == .Err(Error.InvalidMoney)
+
+    // Empty transactions rejected on both parse and serialize!
+    assert (try serialize_pacs008(Pacs008 { transactions: [], ..msg.clone() })) == .Err(Error.MissingElement)
+    let no_txs_xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_PACS_008}\"><FIToFICstmrCdtTrf><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-30T03:15:00Z</CreDtTm><NbOfTxs>0</NbOfTxs><SttlmInf><SttlmMtd>INDA</SttlmMtd></SttlmInf></GrpHdr></FIToFICstmrCdtTrf></Document>"
+    assert (try parse_pacs008(no_txs_xml)) == .Err(Error.MissingElement)
+
+    // NbOfTxs validation: non-digit, >15 digits, exact 15 digits mismatch, wrong count
+    assert (try parse_pacs008(wire.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>2A</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+    assert (try parse_pacs008(wire.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>0</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+    assert (try parse_pacs008(wire.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>9</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+    assert (try parse_pacs008(wire.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>123456789012345</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+    assert (try parse_pacs008(wire.replace("<NbOfTxs>2</NbOfTxs>", "<NbOfTxs>1234567890123456</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+
+    // Mixed-scale CtrlSum rejected as UnsupportedStructure!
+    let with_ctrl: str = wire.replace("<SttlmInf>", "<CtrlSum>600.00</CtrlSum><SttlmInf>")
+    assert parse_pacs008(with_ctrl)? == msg
+    let mixed_ccy: str = with_ctrl.replace("Ccy=\"EUR\">100.05", "Ccy=\"JPY\">100")
+    assert (try parse_pacs008(mixed_ccy)) == .Err(Error.UnsupportedStructure)
+    assert (try parse_pacs008(with_ctrl.replace("<CtrlSum>600.00</CtrlSum>", "<CtrlSum>599.99</CtrlSum>"))) == .Err(Error.ControlTotalMismatch)
+
+    // Unmodelled Ccy on DbtrAcct/CdtrAcct rejected
+    let acct_ccy: str = wire.replace(
+        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>",
+        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>EUR</Ccy></DbtrAcct>",
+    )
+    assert (try parse_pacs008(acct_ccy)) == .Err(Error.UnsupportedStructure)
+
+    // Out-of-order children, unmodelled children, duplicate singletons, wrong namespace
+    let bad_order: str = wire.replace(
+        "<MsgId>SEPA-INST-2026-01</MsgId><CreDtTm>2026-12-30T03:15:00Z</CreDtTm>",
+        "<CreDtTm>2026-12-30T03:15:00Z</CreDtTm><MsgId>SEPA-INST-2026-01</MsgId>",
+    )
+    assert (try parse_pacs008(bad_order)) == .Err(Error.UnsupportedStructure)
+    assert (try parse_pacs008(wire.replace(NS_PACS_008, "urn:wrong"))) == .Err(Error.NamespaceMismatch)
+    let dup_amt: str = wire.replace(
+        "<IntrBkSttlmAmt Ccy=\"EUR\">499.95</IntrBkSttlmAmt>",
+        "<IntrBkSttlmAmt Ccy=\"EUR\">499.95</IntrBkSttlmAmt><IntrBkSttlmAmt Ccy=\"EUR\">1.00</IntrBkSttlmAmt>",
+    )
+    assert (try parse_pacs008(dup_amt)) == .Err(Error.DuplicateElement)
+}
+
+test "pacs.002.001.10 covers group-only, tx-only, proprietary reasons, exclusive Rsn choice, and status guards" {
+    let base: Pacs002 = Pacs002 {
+        msg_id: "STS-001",
+        creation_time: "2026-12-30T03:20:00Z",
+        orig_msg_id: "NPP-001",
+        orig_msg_name_id: "pacs.008.001.08",
+        group_status: .Some(PaymentStatus.Part),
+        group_reasons: [
+            StatusReason {
+                reason: .Some(ReasonKind.Proprietary("BANK-POLICY-HOLD")),
+                additional_info: ["Manual review"],
+            },
+        ],
+        transactions: [
+            TxStatusInfo {
+                orig_group_ref: .Some(OriginalGroupRef { orig_msg_id: "M2", orig_msg_name_id: "pacs.008.001.08" }),
+                orig_end_to_end_id: "E2E-1",
+                orig_tx_id: "TX-1",
+                orig_uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
+                status: .Some(PaymentStatus.Rjct),
+                reasons: [StatusReason { reason: .Some(ReasonKind.Code("AC04")), additional_info: ["Closed"] }],
+            },
+        ],
+    }
+    let xml: str = serialize_pacs002(base)?
+    assert parse_pacs002(xml)? == base
+
+    // Group-status-only (no TxInfAndSts) is valid; TxInfAndSts-only (no GrpSts) is valid; NEITHER fails MissingElement!
+    let grp_only: Pacs002 = Pacs002 { transactions: [], ..base.clone() }
+    assert parse_pacs002(serialize_pacs002(grp_only)?)? == grp_only
+    let tx_only: Pacs002 = Pacs002 { group_status: .None, group_reasons: [], ..base.clone() }
+    assert parse_pacs002(serialize_pacs002(tx_only)?)? == tx_only
+    let neither: Pacs002 = Pacs002 { group_status: .None, group_reasons: [], transactions: [], ..base.clone() }
+    assert (try serialize_pacs002(neither)) == .Err(Error.MissingElement)
+    let neither_xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_PACS_002}\"><FIToFIPmtStsRpt><GrpHdr><MsgId>S1</MsgId><CreDtTm>2026-12-30T03:20:00Z</CreDtTm></GrpHdr><OrgnlGrpInfAndSts><OrgnlMsgId>M1</OrgnlMsgId><OrgnlMsgNmId>pacs.008.001.08</OrgnlMsgNmId></OrgnlGrpInfAndSts></FIToFIPmtStsRpt></Document>"
+    assert (try parse_pacs002(neither_xml)) == .Err(Error.MissingElement)
+
+    // Invalid group statuses (BLCK, ACWP) rejected on BOTH parse & serialize; PART rejected on TxSts on BOTH!
+    assert (try serialize_pacs002(Pacs002 { group_status: .Some(PaymentStatus.Blck), ..base.clone() })) == .Err(Error.InvalidStatus)
+    assert (try parse_pacs002(xml.replace("<GrpSts>PART</GrpSts>", "<GrpSts>BLCK</GrpSts>"))) == .Err(Error.InvalidStatus)
+    let bad_tx_p002: Pacs002 = Pacs002 {
+        transactions: [TxStatusInfo { status: .Some(PaymentStatus.Part), ..base.transactions[0].clone() }],
+        ..base.clone()
+    }
+    assert (try serialize_pacs002(bad_tx_p002)) == .Err(Error.InvalidStatus)
+    assert (try parse_pacs002(xml.replace("<TxSts>RJCT</TxSts>", "<TxSts>PART</TxSts>"))) == .Err(Error.InvalidStatus)
+
+    // Exclusive Rsn choice: both <Cd> and <Prtry> rejected!
+    let both_rsn: str = xml.replace("<Cd>AC04</Cd>", "<Cd>AC04</Cd><Prtry>EXTRA</Prtry>")
+    assert (try parse_pacs002(both_rsn)) == .Err(Error.UnsupportedStructure)
+}
+
+test "camt.053 and camt.054 enforce RvslInd bools, Dt/DtTm exclusive choice, currency consistency, Refs permutations, and non-empty guards" {
+    let btx: BankTxCode = BankTxCode { domain: "PMNT", family: "RCDT", sub_family: "ESCT" }
+    let stmt: Camt053 = Camt053 {
+        msg_id: "CAMT53-1",
+        creation_time: "2026-12-30T04:00:00Z",
+        statements: [
+            AccountStatement {
+                stmt_id: "S1",
+                account_id: AccountId.Iban("DE89370400440532013000"),
+                currency: "EUR",
+                balances: [
+                    StatementBalance {
+                        code: "OPBD",
+                        amount: Money.parse("EUR", "1000.00")?,
+                        direction: CreditDebit.Crdt,
+                        date: "2026-12-30T00:00:00Z", // exercises DtTm choice!
+                    },
+                ],
+                entries: [
+                    StatementEntry {
+                        amount: Money.parse("EUR", "50.00")?,
+                        direction: CreditDebit.Dbit,
+                        reversal: true,
+                        status: EntryStatus.Info,
+                        booking_date: "2026-12-30",
+                        reference: "REF-1",
+                        bank_tx_code: btx,
+                        tx_details: [
+                            // Only UETR (no EndToEndId, no TxId) -> kills || -> && in Refs guard!
+                            EntryTxDetail { uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d" },
+                            // Only TxId (no EndToEndId, no UETR) -> kills second || -> && in Refs guard!
+                            EntryTxDetail { tx_id: "ONLY-TX-ID" },
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+    let xml53: str = serialize_camt053(stmt)?
+    assert xml53.contains("<DtTm>2026-12-30T00:00:00Z</DtTm>")
+    assert parse_camt053(xml53)? == stmt
+
+    // RvslInd bool variants: "1" -> true, "false" -> false, "0" -> false, "yes" -> InvalidFieldValue
+    assert parse_camt053(xml53.replace("<RvslInd>true</RvslInd>", "<RvslInd>1</RvslInd>"))?.statements[0].entries[0].reversal
+    assert !parse_camt053(xml53.replace("<RvslInd>true</RvslInd>", "<RvslInd>false</RvslInd>"))?.statements[0].entries[0].reversal
+    assert !parse_camt053(xml53.replace("<RvslInd>true</RvslInd>", "<RvslInd>0</RvslInd>"))?.statements[0].entries[0].reversal
+    assert (try parse_camt053(xml53.replace("<RvslInd>true</RvslInd>", "<RvslInd>yes</RvslInd>"))) == .Err(Error.InvalidFieldValue)
+
+    // Exclusive Dt + DtTm choice rejected!
+    let both_dt: str = xml53.replace("<Dt>2026-12-30</Dt>", "<Dt>2026-12-30</Dt><DtTm>2026-12-30T00:00:00Z</DtTm>")
+    assert (try parse_camt053(both_dt)) == .Err(Error.UnsupportedStructure)
+
+    // Currency mismatch between Acct/Ccy and Bal/Amt OR Ntry/Amt rejected on BOTH parse & serialize!
+    assert (try parse_camt053(xml53.replace("<Amt Ccy=\"EUR\">1000.00</Amt>", "<Amt Ccy=\"USD\">1000.00</Amt>"))) == .Err(Error.CurrencyScaleMismatch)
+    assert (try parse_camt053(xml53.replace("<Amt Ccy=\"EUR\">50.00</Amt>", "<Amt Ccy=\"USD\">50.00</Amt>"))) == .Err(Error.CurrencyScaleMismatch)
+    let bad_bal_ccy: Camt053 = Camt053 {
+        statements: [AccountStatement {
+            balances: [StatementBalance { amount: Money.parse("USD", "10.00")?, ..stmt.statements[0].balances[0].clone() }],
+            ..stmt.statements[0].clone()
+        }],
+        ..stmt.clone()
+    }
+    assert (try serialize_camt053(bad_bal_ccy)) == .Err(Error.CurrencyScaleMismatch)
+    let bad_ntry_ccy: Camt053 = Camt053 {
+        statements: [AccountStatement {
+            entries: [StatementEntry { amount: Money.parse("USD", "10.00")?, ..stmt.statements[0].entries[0].clone() }],
+            ..stmt.statements[0].clone()
+        }],
+        ..stmt.clone()
+    }
+    assert (try serialize_camt053(bad_ntry_ccy)) == .Err(Error.CurrencyScaleMismatch)
+
+    // Empty statements & empty balances rejected on BOTH parse & serialize!
+    assert (try serialize_camt053(Camt053 { statements: [], ..stmt.clone() })) == .Err(Error.MissingElement)
+    assert (try serialize_camt053(Camt053 { statements: [AccountStatement { balances: [], ..stmt.statements[0].clone() }], ..stmt.clone() })) == .Err(Error.MissingElement)
+    assert (try parse_camt053("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_CAMT_053}\"><BkToCstmrStmt><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-30T04:00:00Z</CreDtTm></GrpHdr></BkToCstmrStmt></Document>")) == .Err(Error.MissingElement)
+    assert (try parse_camt053("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_CAMT_053}\"><BkToCstmrStmt><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-30T04:00:00Z</CreDtTm></GrpHdr><Stmt><Id>S1</Id><Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct></Stmt></BkToCstmrStmt></Document>")) == .Err(Error.MissingElement)
+
+    // camt.054 roundtrip + empty notifications rejected on both parse & serialize!
+    let ntf: Camt054 = Camt054 {
+        msg_id: "NTF-MSG-1",
+        creation_time: "2026-12-30T04:05:00Z",
+        notifications: [
+            AccountNotification {
+                ntfctn_id: "N1",
+                account_id: AccountId.Other("062000123456"),
+                currency: "AUD",
+                entries: [],
+            },
+        ],
+    }
+    let xml54: str = serialize_camt054(ntf)?
+    assert parse_camt054(xml54)? == ntf
+    assert (try serialize_camt054(Camt054 { notifications: [], ..ntf })) == .Err(Error.MissingElement)
+    assert (try parse_camt054("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_CAMT_054}\"><BkToCstmrDbtCdtNtfctn><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-30T04:05:00Z</CreDtTm></GrpHdr></BkToCstmrDbtCdtNtfctn></Document>")) == .Err(Error.MissingElement)
+}
+
+test "pain.001.001.09 enforces PmtInf/GrpHdr NbOfTxs & CtrlSum, empty guards, and rejects unmodelled Acct/Ccy" {
+    let initn: Pain001 = Pain001 {
+        msg_id: "PAIN-1",
+        creation_time: "2026-12-30T05:00:00Z",
+        initiating_party: "Treasury Ops",
+        payment_infos: [
+            PaymentInstruction {
+                payment_info_id: "P1",
+                payment_method: PaymentMethod.Tra,
+                requested_execution_date: "2026-12-30",
+                debtor_name: "Treasury",
+                debtor_account: AccountId.Other("06200012345678"),
+                debtor_agent: AgentId.Bic("CTBAAU2SXXX"),
+                transfers: [
+                    InitiationTransfer {
+                        end_to_end_id: "E1",
+                        uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
+                        amount: Money.parse("AUD", "100.00")?,
+                        creditor_agent: .Some(AgentId.Bic("NATAAU3303M")),
+                        creditor_name: "Supplier A",
+                        creditor_account: AccountId.Other("08200187654321"),
+                        remittance_info: ["Invoice 1"],
+                    },
+                ],
+            },
+        ],
+    }
+    let xml: str = serialize_pain001(initn)?
+    assert parse_pain001(xml)? == initn
+
+    // Per-PmtInf NbOfTxs mismatch & GrpHdr NbOfTxs mismatch
+    assert (try parse_pain001(xml.replace("<PmtMtd>TRA</PmtMtd><NbOfTxs>1</NbOfTxs>", "<PmtMtd>TRA</PmtMtd><NbOfTxs>2</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+    assert (try parse_pain001(xml.replace("<CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs>", "<CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>9</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
+
+    // Unmodelled <Ccy> on pain.001 DbtrAcct & CdtrAcct rejected (Fable note!)
+    assert (try parse_pain001(xml.replace("</DbtrAcct>", "<Ccy>AUD</Ccy></DbtrAcct>"))) == .Err(Error.UnsupportedStructure)
+    assert (try parse_pain001(xml.replace("</CdtrAcct>", "<Ccy>AUD</Ccy></CdtrAcct>"))) == .Err(Error.UnsupportedStructure)
+
+    // Empty payment_infos & empty transfers rejected on BOTH parse & serialize!
+    assert (try serialize_pain001(Pain001 { payment_infos: [], ..initn.clone() })) == .Err(Error.MissingElement)
+    assert (try serialize_pain001(Pain001 {
+        payment_infos: [PaymentInstruction { transfers: [], ..initn.payment_infos[0].clone() }],
+        ..initn.clone()
+    })) == .Err(Error.MissingElement)
+    assert (try parse_pain001("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_PAIN_001}\"><CstmrCdtTrfInitn><GrpHdr><MsgId>P1</MsgId><CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>0</NbOfTxs><InitgPty><Nm>Ops</Nm></InitgPty></GrpHdr></CstmrCdtTrfInitn></Document>")) == .Err(Error.MissingElement)
+    assert (try parse_pain001("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document xmlns=\"${NS_PAIN_001}\"><CstmrCdtTrfInitn><GrpHdr><MsgId>P1</MsgId><CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>0</NbOfTxs><InitgPty><Nm>Ops</Nm></InitgPty></GrpHdr><PmtInf><PmtInfId>B1</PmtInfId><PmtMtd>TRF</PmtMtd><ReqdExctnDt><Dt>2026-12-30</Dt></ReqdExctnDt><Dbtr><Nm>D</Nm></Dbtr><DbtrAcct><Id><Othr><Id>1</Id></Othr></Id></DbtrAcct><DbtrAgt><FinInstnId><BICFI>CTBAAU2SXXX</BICFI></FinInstnId></DbtrAgt></PmtInf></CstmrCdtTrfInitn></Document>")) == .Err(Error.MissingElement)
+}
