@@ -8,6 +8,7 @@ priv const SAMPLE_PACS008: str = """
       <MsgId>NPP-20261230-0001</MsgId>
       <CreDtTm>2026-12-30T03:00:00Z</CreDtTm>
       <NbOfTxs>1</NbOfTxs>
+      <SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>
     </GrpHdr>
     <CdtTrfTxInf>
       <PmtId>
@@ -17,40 +18,48 @@ priv const SAMPLE_PACS008: str = """
       </PmtId>
       <IntrBkSttlmAmt Ccy="AUD">1250.75</IntrBkSttlmAmt>
       <IntrBkSttlmDt>2026-12-30</IntrBkSttlmDt>
+      <ChrgBr>SLEV</ChrgBr>
       <Dbtr><Nm>Acme Pty Ltd</Nm></Dbtr>
       <DbtrAcct><Id><Othr><Id>06200012345678</Id></Othr></Id></DbtrAcct>
       <DbtrAgt><FinInstnId><BICFI>CTBAAU2SXXX</BICFI></FinInstnId></DbtrAgt>
+      <CdtrAgt><FinInstnId><BICFI>NATAAU3303M</BICFI></FinInstnId></CdtrAgt>
       <Cdtr><Nm>Pacific Roasters</Nm></Cdtr>
       <CdtrAcct><Id><Othr><Id>08200187654321</Id></Othr></Id></CdtrAcct>
-      <CdtrAgt><FinInstnId><BICFI>NATAAU3303M</BICFI></FinInstnId></CdtrAgt>
       <RmtInf><Ustrd>Invoice 9981</Ustrd></RmtInf>
     </CdtTrfTxInf>
   </FIToFICstmrCdtTrf>
 </Document>
 """
 
-/// Benchmarks parsing and validating a full ISO 20022 `pacs.008` NPP credit transfer XML payload.
+/// Benchmarks parsing and validating a full XSD-compliant ISO 20022 `pacs.008.001.08` XML payload.
 pub fn bench_parse_pacs008(mut b: std.perf.Bencher) -> u64 {
+    let fixture: str = SAMPLE_PACS008.trim()
+    assert (try parse_pacs008(fixture)).is_ok()
     let acc: u64 = 0
     while b.step() {
-        let parsed: Result<Pacs008, Error> = try parse_pacs008(SAMPLE_PACS008)
-        if parsed is .Ok(m) {
-            acc += m.amount.minor_units
+        match try parse_pacs008(fixture) {
+            .Ok(m) => { acc += m.transactions[0].amount.minor_units() }
+            .Err(_) => { assert false }
         }
     }
     acc.black_box()
 }
 
-/// Benchmarks full parse + serialize + re-parse roundtrip for `pacs.008`.
+/// Benchmarks full parse + serialize + re-parse roundtrip for `pacs.008.001.08`.
 pub fn bench_roundtrip_pacs008(mut b: std.perf.Bencher) -> u64 {
+    let fixture: str = SAMPLE_PACS008.trim()
+    assert (try parse_pacs008(fixture)).is_ok()
     let acc: u64 = 0
     while b.step() {
-        let parsed: Result<Pacs008, Error> = try parse_pacs008(SAMPLE_PACS008)
-        if parsed is .Ok(m) {
-            let wire: Result<str, Error> = try serialize_pacs008(m)
-            if wire is .Ok(w) {
-                acc += w.len()
+        match try parse_pacs008(fixture) {
+            .Ok(m) => match try serialize_pacs008(m) {
+                .Ok(wire) => match try parse_pacs008(wire) {
+                    .Ok(reparsed) => { acc += reparsed.transactions[0].amount.minor_units() }
+                    .Err(_) => { assert false }
+                }
+                .Err(_) => { assert false }
             }
+            .Err(_) => { assert false }
         }
     }
     acc.black_box()

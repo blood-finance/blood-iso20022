@@ -1,15 +1,28 @@
 namespace blood_iso20022
 
-/// Validates an ISO 13616 IBAN using exact mod-97 checksum arithmetic (no whitespace allowed).
+/// Validates an ISO 13616 IBAN against registered country length, canonical check-digit range (`02..=98`),
+/// national BBAN structure for major countries, and exact streaming mod-97 checksum (`rem == 1`).
+/// Whitespace is rejected.
 pub fn validate_iban(iban: str) fails { Error } {
     let b: [u8] = iban
     if b.len() < 15 || b.len() > 34 {
         fail Error.InvalidIban
     }
-    // First 2 bytes: uppercase ASCII country code; next 2 bytes: check digits.
+    // First 2 bytes: uppercase ASCII country code; next 2 bytes: canonical check digits 02..=98.
     if !is_upper(b[0]) || !is_upper(b[1]) || !is_digit(b[2]) || !is_digit(b[3]) {
         fail Error.InvalidIban
     }
+    let check_num: u64 = (b[2] - '0').to_u64() * 10 + (b[3] - '0').to_u64()
+    if check_num < 2 || check_num > 98 {
+        fail Error.InvalidIban
+    }
+    let cc: str = iban[0..2].clone()
+    let expected_len: u64 = iban_country_length(cc)?
+    if b.len() != expected_len {
+        fail Error.InvalidIban
+    }
+    validate_iban_bban(cc, b[4..])?
+
     // Rearrange first 4 bytes to the end and compute mod 97 streaming.
     let rem: u64 = 0
     for idx in 0..b.len() {
@@ -29,20 +42,28 @@ pub fn validate_iban(iban: str) fails { Error } {
     }
 }
 
-/// Validates an ISO 9362 BIC8 or BIC11 identifier.
+/// Validates an ISO 9362 `BICFIDec2014Identifier` (BIC8 or BIC11):
+/// 4 alphanumeric institution prefix (`[A-Z0-9]{4}`), 2-letter ISO 3166-1 country code,
+/// 2 alphanumeric location characters, and optional 3 alphanumeric branch characters.
 pub fn validate_bic(bic: str) fails { Error } {
     let b: [u8] = bic
     if b.len() != 8 && b.len() != 11 {
         fail Error.InvalidBic
     }
-    // 4-letter institution + 2-letter country + 2 alphanumeric location + optional 3 alphanumeric branch.
-    for i in 0..6 {
-        if !is_upper(b[i]) {
+    for i in 0..4 {
+        if !is_upper_alnum(b[i]) {
             fail Error.InvalidBic
         }
     }
+    if !is_upper(b[4]) || !is_upper(b[5]) {
+        fail Error.InvalidBic
+    }
+    let cc: str = bic[4..6].clone()
+    if !is_iso3166_country(cc) {
+        fail Error.InvalidBic
+    }
     for i in 6..b.len() {
-        if !is_upper(b[i]) && !is_digit(b[i]) {
+        if !is_upper_alnum(b[i]) {
             fail Error.InvalidBic
         }
     }
@@ -78,7 +99,8 @@ pub fn validate_uetr(uetr: str) fails { Error } {
     }
 }
 
-/// Validates an Australian BSB (`NNN-NNN` or `NNNNNN`, 6 ASCII digits).
+/// Syntax-only validator for an Australian BSB (`NNN-NNN` or `NNNNNN`, 6 ASCII digits).
+/// Does not perform APCA / AusPayNet institution-directory allocation checks.
 pub fn validate_bsb(bsb: str) fails { Error } {
     let b: [u8] = bsb
     if b.len() == 6 {
@@ -99,6 +121,251 @@ pub fn validate_bsb(bsb: str) fails { Error } {
     fail Error.InvalidBsb
 }
 
+/// Validates an ISO 8601 calendar date `YYYY-MM-DD` (including real month lengths and leap years).
+pub fn validate_iso_date(date: str) fails { Error } {
+    let b: [u8] = date
+    if b.len() != 10 || b[4] != '-' || b[7] != '-' {
+        fail Error.InvalidDate
+    }
+    let year: u64 = parse_digits_fixed(b, 0, 4) catch { _ => fail Error.InvalidDate }
+    let month: u64 = parse_digits_fixed(b, 5, 2) catch { _ => fail Error.InvalidDate }
+    let day: u64 = parse_digits_fixed(b, 8, 2) catch { _ => fail Error.InvalidDate }
+    if year < 1900 || year > 9999 || month < 1 || month > 12 {
+        fail Error.InvalidDate
+    }
+    let max_day: u64 = days_in_month(year, month)
+    if day < 1 || day > max_day {
+        fail Error.InvalidDate
+    }
+}
+
+/// Validates an ISO 20022 `ISODateTime` (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`).
+pub fn validate_iso_datetime(dt: str) fails { Error } {
+    let b: [u8] = dt
+    if b.len() < 19 || b[10] != 'T' || b[13] != ':' || b[16] != ':' {
+        fail Error.InvalidDateTime
+    }
+    validate_iso_date(dt[0..10].clone()) catch { _ => fail Error.InvalidDateTime }
+    let hour: u64 = parse_digits_fixed(b, 11, 2) catch { _ => fail Error.InvalidDateTime }
+    let min: u64 = parse_digits_fixed(b, 14, 2) catch { _ => fail Error.InvalidDateTime }
+    let sec: u64 = parse_digits_fixed(b, 17, 2) catch { _ => fail Error.InvalidDateTime }
+    if hour > 23 || min > 59 || sec > 59 {
+        fail Error.InvalidDateTime
+    }
+    let pos: u64 = 19
+    if pos < b.len() && b[pos] == '.' {
+        pos += 1
+        let frac_start: u64 = pos
+        while pos < b.len() && is_digit(b[pos]) {
+            pos += 1
+        }
+        if pos == frac_start || pos - frac_start > 9 {
+            fail Error.InvalidDateTime
+        }
+    }
+    if pos == b.len() {
+        return
+    }
+    if b[pos] == 'Z' {
+        if pos + 1 != b.len() {
+            fail Error.InvalidDateTime
+        }
+        return
+    }
+    if (b[pos] == '+' || b[pos] == '-') && pos + 6 == b.len() && b[pos + 3] == ':' {
+        let tz_h: u64 = parse_digits_fixed(b, pos + 1, 2) catch { _ => fail Error.InvalidDateTime }
+        let tz_m: u64 = parse_digits_fixed(b, pos + 4, 2) catch { _ => fail Error.InvalidDateTime }
+        if tz_h > 23 || tz_m > 59 {
+            fail Error.InvalidDateTime
+        }
+        return
+    }
+    fail Error.InvalidDateTime
+}
+
+/// Validates bounded ISO 20022 text (rejects empty/oversized, leading/trailing XML whitespace,
+/// and forbidden XML 1.0 control characters).
+pub fn validate_iso_text(s: str, min_len: u64, max_len: u64) fails { Error } {
+    let b: [u8] = s
+    if b.len() < min_len || b.len() > max_len {
+        fail Error.InvalidFieldLength
+    }
+    if b.len() > 0 {
+        if is_xml_ws(b[0]) || is_xml_ws(b[b.len() - 1]) {
+            fail Error.InvalidFieldValue
+        }
+    }
+    validate_xml_utf8_chars(b)?
+}
+
+/// Validates a 1..=4 uppercase alphanumeric external ISO 20022 code (e.g. `AC04`, `OPBD`, `PMNT`).
+pub fn validate_external_code(code: str, max_len: u64) fails { Error } {
+    let b: [u8] = code
+    if b.len() == 0 || b.len() > max_len {
+        fail Error.InvalidFieldLength
+    }
+    for i in 0..b.len() {
+        if !is_upper_alnum(b[i]) {
+            fail Error.InvalidFieldValue
+        }
+    }
+}
+
+priv fn iban_country_length(cc: str) -> u64 fails { Error } {
+    if cc == "NO" { 15 }
+    else if cc == "BE" { 16 }
+    else if cc == "DK" || cc == "FI" || cc == "FO" || cc == "GL" || cc == "NL" { 18 }
+    else if cc == "MK" || cc == "SI" { 19 }
+    else if cc == "AT" || cc == "BA" || cc == "EE" || cc == "KZ" || cc == "LT"
+        || cc == "LU" || cc == "XK"
+    { 20 }
+    else if cc == "CH" || cc == "HR" || cc == "LI" || cc == "LV" { 21 }
+    else if cc == "BG" || cc == "BH" || cc == "CR" || cc == "DE" || cc == "GB"
+        || cc == "GE" || cc == "IE" || cc == "ME" || cc == "RS" || cc == "VA"
+    { 22 }
+    else if cc == "AE" || cc == "GI" || cc == "IL" || cc == "IQ" || cc == "TL" { 23 }
+    else if cc == "AD" || cc == "CZ" || cc == "ES" || cc == "MD" || cc == "PK"
+        || cc == "RO" || cc == "SA" || cc == "SE" || cc == "SK" || cc == "TN" || cc == "VG"
+    { 24 }
+    else if cc == "LY" || cc == "PT" || cc == "ST" { 25 }
+    else if cc == "IS" || cc == "TR" { 26 }
+    else if cc == "FR" || cc == "GR" || cc == "IT" || cc == "MC" || cc == "MR" || cc == "SM" { 27 }
+    else if cc == "AL" || cc == "AZ" || cc == "CY" || cc == "DO" || cc == "GT"
+        || cc == "HU" || cc == "LB" || cc == "PL" || cc == "SV"
+    { 28 }
+    else if cc == "BR" || cc == "EG" || cc == "PS" || cc == "QA" || cc == "UA" { 29 }
+    else if cc == "JO" || cc == "KW" || cc == "MU" { 30 }
+    else if cc == "MT" || cc == "SC" { 31 }
+    else if cc == "LC" { 32 }
+    else { fail Error.InvalidIban }
+}
+
+priv fn validate_iban_bban(cc: str, bban: [u8]) fails { Error } {
+    // Enforce exact national BBAN patterns for major IBAN jurisdictions.
+    if cc == "DE" || cc == "AT" || cc == "BE" || cc == "CZ" || cc == "DK" || cc == "EE"
+        || cc == "ES" || cc == "FI" || cc == "HR" || cc == "HU" || cc == "LT" || cc == "NO"
+        || cc == "PL" || cc == "PT" || cc == "SE" || cc == "SI" || cc == "SK"
+    {
+        for i in 0..bban.len() {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    if cc == "GB" || cc == "IE" {
+        for i in 0..4 {
+            if !is_upper(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 4..bban.len() {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    if cc == "NL" {
+        for i in 0..4 {
+            if !is_upper(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 4..bban.len() {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    if cc == "FR" || cc == "MC" {
+        for i in 0..10 {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 10..21 {
+            if !is_upper_alnum(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 21..bban.len() {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    if cc == "IT" || cc == "SM" {
+        if !is_upper(bban[0]) { fail Error.InvalidIban }
+        for i in 1..11 {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 11..bban.len() {
+            if !is_upper_alnum(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    if cc == "CH" || cc == "LI" {
+        for i in 0..5 {
+            if !is_digit(bban[i]) { fail Error.InvalidIban }
+        }
+        for i in 5..bban.len() {
+            if !is_upper_alnum(bban[i]) { fail Error.InvalidIban }
+        }
+        return
+    }
+    // General ISO 13616 alphanumeric BBAN check for remaining registered countries.
+    for i in 0..bban.len() {
+        if !is_upper_alnum(bban[i]) { fail Error.InvalidIban }
+    }
+}
+
+priv fn is_iso3166_country(cc: str) -> bool {
+    cc == "AD" || cc == "AE" || cc == "AF" || cc == "AG" || cc == "AL" || cc == "AM" || cc == "AO"
+    || cc == "AR" || cc == "AT" || cc == "AU" || cc == "AZ" || cc == "BA" || cc == "BB" || cc == "BD"
+    || cc == "BE" || cc == "BF" || cc == "BG" || cc == "BH" || cc == "BI" || cc == "BJ" || cc == "BM"
+    || cc == "BN" || cc == "BO" || cc == "BR" || cc == "BS" || cc == "BT" || cc == "BW" || cc == "BY"
+    || cc == "BZ" || cc == "CA" || cc == "CD" || cc == "CF" || cc == "CG" || cc == "CH" || cc == "CI"
+    || cc == "CL" || cc == "CM" || cc == "CN" || cc == "CO" || cc == "CR" || cc == "CU" || cc == "CV"
+    || cc == "CW" || cc == "CY" || cc == "CZ" || cc == "DE" || cc == "DJ" || cc == "DK" || cc == "DM"
+    || cc == "DO" || cc == "DZ" || cc == "EC" || cc == "EE" || cc == "EG" || cc == "ER" || cc == "ES"
+    || cc == "ET" || cc == "FI" || cc == "FJ" || cc == "FO" || cc == "FR" || cc == "GA" || cc == "GB"
+    || cc == "GD" || cc == "GE" || cc == "GG" || cc == "GH" || cc == "GI" || cc == "GL" || cc == "GM"
+    || cc == "GN" || cc == "GQ" || cc == "GR" || cc == "GT" || cc == "GW" || cc == "GY" || cc == "HK"
+    || cc == "HN" || cc == "HR" || cc == "HT" || cc == "HU" || cc == "ID" || cc == "IE" || cc == "IL"
+    || cc == "IM" || cc == "IN" || cc == "IQ" || cc == "IR" || cc == "IS" || cc == "IT" || cc == "JE"
+    || cc == "JM" || cc == "JO" || cc == "JP" || cc == "KE" || cc == "KG" || cc == "KH" || cc == "KI"
+    || cc == "KM" || cc == "KN" || cc == "KP" || cc == "KR" || cc == "KW" || cc == "KY" || cc == "KZ"
+    || cc == "LA" || cc == "LB" || cc == "LC" || cc == "LI" || cc == "LK" || cc == "LR" || cc == "LS"
+    || cc == "LT" || cc == "LU" || cc == "LV" || cc == "LY" || cc == "MA" || cc == "MC" || cc == "MD"
+    || cc == "ME" || cc == "MG" || cc == "MH" || cc == "MK" || cc == "ML" || cc == "MM" || cc == "MN"
+    || cc == "MO" || cc == "MR" || cc == "MT" || cc == "MU" || cc == "MV" || cc == "MW" || cc == "MX"
+    || cc == "MY" || cc == "MZ" || cc == "NA" || cc == "NE" || cc == "NG" || cc == "NI" || cc == "NL"
+    || cc == "NO" || cc == "NP" || cc == "NR" || cc == "NZ" || cc == "OM" || cc == "PA" || cc == "PE"
+    || cc == "PG" || cc == "PH" || cc == "PK" || cc == "PL" || cc == "PR" || cc == "PS" || cc == "PT"
+    || cc == "PW" || cc == "PY" || cc == "QA" || cc == "RO" || cc == "RS" || cc == "RU" || cc == "RW"
+    || cc == "SA" || cc == "SB" || cc == "SC" || cc == "SD" || cc == "SE" || cc == "SG" || cc == "SI"
+    || cc == "SK" || cc == "SL" || cc == "SM" || cc == "SN" || cc == "SO" || cc == "SR" || cc == "SS"
+    || cc == "ST" || cc == "SV" || cc == "SX" || cc == "SY" || cc == "SZ" || cc == "TC" || cc == "TD"
+    || cc == "TG" || cc == "TH" || cc == "TJ" || cc == "TL" || cc == "TM" || cc == "TN" || cc == "TO"
+    || cc == "TR" || cc == "TT" || cc == "TV" || cc == "TW" || cc == "TZ" || cc == "UA" || cc == "UG"
+    || cc == "US" || cc == "UY" || cc == "UZ" || cc == "VA" || cc == "VC" || cc == "VE" || cc == "VG"
+    || cc == "VI" || cc == "VN" || cc == "VU" || cc == "WS" || cc == "XK" || cc == "YE" || cc == "ZA"
+    || cc == "ZM" || cc == "ZW"
+}
+
+priv fn parse_digits_fixed(b: [u8], start: u64, count: u64) -> u64 fails { Error } {
+    if start + count > b.len() {
+        fail Error.InvalidFieldValue
+    }
+    let v: u64 = 0
+    for i in 0..count {
+        let ch: u8 = b[start + i]
+        if !is_digit(ch) {
+            fail Error.InvalidFieldValue
+        }
+        v = v * 10 + (ch - '0').to_u64()
+    }
+    v
+}
+
+priv fn days_in_month(year: u64, month: u64) -> u64 {
+    if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+        31
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        let leap: bool = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        if leap { 29 } else { 28 }
+    }
+}
+
 priv fn is_upper(ch: u8) -> bool {
     ch >= 'A' && ch <= 'Z'
 }
@@ -107,6 +374,14 @@ priv fn is_digit(ch: u8) -> bool {
     ch >= '0' && ch <= '9'
 }
 
+priv fn is_upper_alnum(ch: u8) -> bool {
+    is_upper(ch) || is_digit(ch)
+}
+
 priv fn is_lower_hex(ch: u8) -> bool {
     (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+}
+
+priv fn is_xml_ws(ch: u8) -> bool {
+    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
 }

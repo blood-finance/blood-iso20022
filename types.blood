@@ -1,36 +1,73 @@
 namespace blood_iso20022
 
-/// Recoverable domain, money, identifier, and XML security errors.
+/// Maximum ISO 20022 `ActiveCurrencyAndAmount` / `ActiveOrHistoricCurrencyAndAmount`
+/// integer representation (`totalDigits = 18`, i.e., `10^18 - 1`).
+pub const MAX_ISO_MINOR_UNITS: u64 = 999_999_999_999_999_999
+
+/// Recoverable domain, money, identifier, schema, and XML security errors.
 @derive(Copy, Eq, Show)
 pub enum Error {
     InvalidXml
     XxeRejected
     EntityExpansionRejected
     MaxDepthExceeded
+    ResourceLimitExceeded
+    DuplicateAttribute
+    DuplicateElement
+    NamespaceMismatch
     MissingElement
     InvalidMoney
     InvalidCurrency
+    UnsupportedCurrency
     CurrencyScaleMismatch
     InvalidIban
     InvalidBic
     InvalidUetr
     InvalidBsb
+    InvalidDate
+    InvalidDateTime
+    InvalidFieldLength
+    InvalidFieldValue
     UnsupportedMessage
+    UnsupportedStructure
     InvalidStatus
     InvalidDirection
+    InvalidSettlementMethod
+    InvalidChargeBearer
+    InvalidPaymentMethod
+    InvalidEntryStatus
+    TransactionCountMismatch
+    ControlTotalMismatch
 }
 
 /// Exact integer monetary amount with ISO 4217 currency code and fixed decimal scale.
-/// Zero IEEE-754 floating-point values anywhere in the representation.
+/// Fields are private so callers cannot construct inconsistent currency/scale pairs or
+/// exceed ISO 20022 decimal precision (`totalDigits = 18`). Zero floating-point arithmetic.
 @derive(Eq, Show)
 pub struct Money {
-    pub currency: str
-    pub minor_units: u64
-    pub scale: u8
+    priv currency_code: str
+    priv minor_amount: u64
+    priv decimal_scale: u8
+}
+
+/// Returns the ISO 4217 currency code (e.g. `"AUD"`, `"EUR"`, `"JPY"`).
+pub fn Money.currency(m: Money) -> view str {
+    m.currency_code
+}
+
+/// Returns the exact integer amount in currency minor units (e.g. cents for USD/EUR/AUD, yen for JPY).
+pub fn Money.minor_units(m: Money) -> u64 {
+    m.minor_amount
+}
+
+/// Returns the ISO 4217 decimal scale (`0`, `2`, `3`, or `4`).
+pub fn Money.scale(m: Money) -> u8 {
+    m.decimal_scale
 }
 
 /// Returns the official ISO 4217 minor-unit decimal scale for supported currency codes.
-/// Rejects malformed or unknown codes rather than guessing a scale.
+/// Distinguishes syntactically invalid currency codes (`Error.InvalidCurrency`) from
+/// valid 3-letter codes not present in the static allowlist (`Error.UnsupportedCurrency`).
 pub fn currency_scale(ccy: str) -> u8 fails { Error } {
     if ccy.len() != 3 {
         fail Error.InvalidCurrency
@@ -41,24 +78,55 @@ pub fn currency_scale(ccy: str) -> u8 fails { Error } {
             fail Error.InvalidCurrency
         }
     }
-    if ccy == "JPY" || ccy == "KRW" || ccy == "VND" || ccy == "CLP" || ccy == "ISK" {
+    // 0-decimal ISO 4217 currencies
+    if ccy == "BIF" || ccy == "CLP" || ccy == "DJF" || ccy == "GNF" || ccy == "ISK"
+        || ccy == "JPY" || ccy == "KMF" || ccy == "KRW" || ccy == "PYG" || ccy == "RWF"
+        || ccy == "UGX" || ccy == "UYI" || ccy == "VND" || ccy == "VUV" || ccy == "XAF"
+        || ccy == "XOF" || ccy == "XPF"
+    {
         0u8
-    } else if ccy == "BHD" || ccy == "KWD" || ccy == "OMR" || ccy == "JOD" || ccy == "TND" || ccy == "IQD" {
+    // 3-decimal ISO 4217 currencies
+    } else if ccy == "BHD" || ccy == "IQD" || ccy == "JOD" || ccy == "KWD" || ccy == "LYD"
+        || ccy == "OMR" || ccy == "TND"
+    {
         3u8
-    } else if ccy == "AUD" || ccy == "USD" || ccy == "EUR" || ccy == "GBP" || ccy == "NZD"
-        || ccy == "CAD" || ccy == "CHF" || ccy == "SGD" || ccy == "HKD" || ccy == "SEK"
-        || ccy == "NOK" || ccy == "DKK" || ccy == "PLN" || ccy == "CZK" || ccy == "ZAR"
-        || ccy == "MXN" || ccy == "BRL" || ccy == "INR" || ccy == "CNY" || ccy == "AED"
-        || ccy == "SAR" || ccy == "THB" || ccy == "MYR" || ccy == "PHP" || ccy == "IDR"
+    // 4-decimal ISO 4217 funds/units
+    } else if ccy == "CLF" || ccy == "UYW" {
+        4u8
+    // 2-decimal ISO 4217 currencies
+    } else if ccy == "AED" || ccy == "ARS" || ccy == "AUD" || ccy == "BDT" || ccy == "BGN"
+        || ccy == "BRL" || ccy == "CAD" || ccy == "CHF" || ccy == "CNY" || ccy == "COP"
+        || ccy == "CZK" || ccy == "DKK" || ccy == "EGP" || ccy == "EUR" || ccy == "GBP"
+        || ccy == "HKD" || ccy == "HUF" || ccy == "IDR" || ccy == "ILS" || ccy == "INR"
+        || ccy == "KES" || ccy == "KZT" || ccy == "LKR" || ccy == "MAD" || ccy == "MXN"
+        || ccy == "MYR" || ccy == "NGN" || ccy == "NOK" || ccy == "NZD" || ccy == "PEN"
+        || ccy == "PHP" || ccy == "PKR" || ccy == "PLN" || ccy == "QAR" || ccy == "RON"
+        || ccy == "SAR" || ccy == "SEK" || ccy == "SGD" || ccy == "THB" || ccy == "TRY"
+        || ccy == "TWD" || ccy == "UAH" || ccy == "USD" || ccy == "UYU" || ccy == "ZAR"
     {
         2u8
     } else {
-        fail Error.InvalidCurrency
+        fail Error.UnsupportedCurrency
+    }
+}
+
+/// Constructs a validated `Money` directly from currency code and integer minor units.
+/// Enforces the ISO 4217 scale and ISO 20022 `totalDigits <= 18`.
+pub fn Money.from_minor_units(currency: str, minor_units: u64) -> Money fails { Error } {
+    let scale: u8 = currency_scale(currency)?
+    if minor_units > MAX_ISO_MINOR_UNITS {
+        fail Error.InvalidMoney
+    }
+    Money {
+        currency_code: currency.clone(),
+        minor_amount: minor_units,
+        decimal_scale: scale,
     }
 }
 
 /// Parses an ISO 20022 decimal amount string (e.g. `"125.50"`) into exact integer minor units
-/// validated against the currency's ISO 4217 scale. Rejects floats, negatives, and excess decimals.
+/// validated against the currency's ISO 4217 scale and `totalDigits <= 18`.
+/// Rejects floats, negatives, whitespace, empty strings, and excess decimal places.
 pub fn Money.parse(currency: str, text: str) -> Money fails { Error } {
     let scale: u8 = currency_scale(currency)?
     let b: [u8] = text
@@ -104,20 +172,39 @@ pub fn Money.parse(currency: str, text: str) -> Money fails { Error } {
     for _ in 0..rem_pad.to_u64() {
         frac = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
     }
-    let mult: u64 = pow10(scale)
+    let mult: u64 = pow10_checked(scale)?
     let scaled_whole: u64 = whole.checked_mul(mult) catch { _ => fail Error.InvalidMoney }
     let minor_units: u64 = scaled_whole.checked_add(frac) catch { _ => fail Error.InvalidMoney }
-    Money { currency: currency.clone(), minor_units, scale }
+    if minor_units > MAX_ISO_MINOR_UNITS {
+        fail Error.InvalidMoney
+    }
+    Money {
+        currency_code: currency.clone(),
+        minor_amount: minor_units,
+        decimal_scale: scale,
+    }
+}
+
+/// Validates that a `Money` value satisfies ISO 4217 currency/scale consistency and `totalDigits <= 18`.
+pub fn Money.validate(m: Money) fails { Error } {
+    let expected: u8 = currency_scale(m.currency_code)?
+    if m.decimal_scale != expected {
+        fail Error.CurrencyScaleMismatch
+    }
+    if m.minor_amount > MAX_ISO_MINOR_UNITS {
+        fail Error.InvalidMoney
+    }
 }
 
 /// Formats `Money` into an exact ISO 20022 decimal string (`"125.50"`, `"1000"`, `"1.250"`).
+/// Uses bounded lookup for scale (`0..=4`) so it never traps.
 pub fn Money.format_amount(m: Money) -> str {
-    let mult: u64 = pow10(m.scale)
-    let whole: u64 = m.minor_units / mult
-    let rem: u64 = m.minor_units % mult
+    let mult: u64 = pow10_checked(m.decimal_scale) ?? 1
+    let whole: u64 = m.minor_amount / mult
+    let rem: u64 = m.minor_amount % mult
     let out: str = ""
     std.text.push_u64(mut out, whole)
-    if m.scale > 0u8 {
+    if m.decimal_scale > 0u8 && mult > 1 {
         out.push(".")
         let div: u64 = mult / 10
         while div > 0 {
@@ -129,10 +216,76 @@ pub fn Money.format_amount(m: Money) -> str {
     out
 }
 
-priv fn pow10(scale: u8) -> u64 {
-    let p: u64 = 1
-    for _ in 0..scale.to_u64() {
-        p *= 10
+/// Parses an ISO 20022 `CtrlSum` decimal (without currency attribute) scaled to `target_scale` minor units.
+pub fn parse_decimal_at_scale(text: str, target_scale: u8) -> u64 fails { Error } {
+    let b: [u8] = text
+    if b.len() == 0 {
+        fail Error.InvalidMoney
     }
-    p
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let frac_digits: u8 = 0u8
+    let seen_dot: bool = false
+    let seen_whole: bool = false
+
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == '.' {
+            if seen_dot || !seen_whole {
+                fail Error.InvalidMoney
+            }
+            seen_dot = true
+        } else if ch >= '0' && ch <= '9' {
+            let d: u64 = (ch - '0').to_u64()
+            if !seen_dot {
+                seen_whole = true
+                let w10: u64 = whole.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+                whole = w10.checked_add(d) catch { _ => fail Error.InvalidMoney }
+            } else {
+                frac_digits += 1u8
+                if frac_digits > target_scale {
+                    // Reject non-zero excess digits; allow trailing zeros only if within scale.
+                    if d != 0 || frac_digits > 5u8 {
+                        fail Error.ControlTotalMismatch
+                    }
+                } else {
+                    let f10: u64 = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+                    frac = f10.checked_add(d) catch { _ => fail Error.InvalidMoney }
+                }
+            }
+        } else {
+            fail Error.InvalidMoney
+        }
+    }
+    if !seen_whole || (seen_dot && frac_digits == 0u8) {
+        fail Error.InvalidMoney
+    }
+    let used_frac: u8 = if frac_digits > target_scale { target_scale } else { frac_digits }
+    let rem_pad: u8 = target_scale - used_frac
+    for _ in 0..rem_pad.to_u64() {
+        frac = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+    }
+    let mult: u64 = pow10_checked(target_scale)?
+    let scaled_whole: u64 = whole.checked_mul(mult) catch { _ => fail Error.InvalidMoney }
+    let total: u64 = scaled_whole.checked_add(frac) catch { _ => fail Error.InvalidMoney }
+    if total > MAX_ISO_MINOR_UNITS {
+        fail Error.InvalidMoney
+    }
+    total
+}
+
+priv fn pow10_checked(scale: u8) -> u64 fails { Error } {
+    if scale == 0u8 {
+        1
+    } else if scale == 1u8 {
+        10
+    } else if scale == 2u8 {
+        100
+    } else if scale == 3u8 {
+        1_000
+    } else if scale == 4u8 {
+        10_000
+    } else {
+        fail Error.CurrencyScaleMismatch
+    }
 }

@@ -3,73 +3,236 @@ namespace blood_iso20022
 pub const NS_PACS_008: str = "urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"
 pub const NS_PACS_002: str = "urn:iso:std:iso:20022:tech:xsd:pacs.002.001.10"
 pub const NS_CAMT_053: str = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"
+pub const NS_CAMT_054: str = "urn:iso:std:iso:20022:tech:xsd:camt.054.001.08"
 pub const NS_PAIN_001: str = "urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"
 
-/// ISO 20022 `pacs.008` FI-to-FI Customer Credit Transfer (NPP / FedNow / SEPA Instant).
+/// Explicit ISO 20022 account identifier preserving `<IBAN>` vs `<Othr><Id>` without scheme mutation.
 @derive(Eq, Show)
-pub struct Pacs008 {
-    pub msg_id: str
-    pub creation_time: str
+pub enum AccountId {
+    Iban(str)
+    Other(str)
+}
+
+/// Validates an `AccountId` (enforcing ISO 13616 on `Iban` and Max34Text on `Other`).
+pub fn AccountId.validate(a: AccountId) fails { Error } {
+    match a {
+        .Iban(v) => validate_iban(v)?
+        .Other(v) => validate_iso_text(v, 1, 34)?
+    }
+}
+
+/// Explicit ISO 20022 financial institution identifier (`<BICFI>` or `<ClrSysMmbId><MmbId>` e.g. FedNow ABA).
+@derive(Eq, Show)
+pub enum AgentId {
+    Bic(str)
+    ClrSysMmbId(str)
+}
+
+/// Validates an `AgentId` (enforcing ISO 9362 on `Bic` and Max35Text on `ClrSysMmbId`).
+pub fn AgentId.validate(a: AgentId) fails { Error } {
+    match a {
+        .Bic(v) => validate_bic(v)?
+        .ClrSysMmbId(v) => validate_iso_text(v, 1, 35)?
+    }
+}
+
+/// ISO 20022 `SettlementMethod1Code` for `pacs.008` `GrpHdr/SttlmInf/SttlmMtd`.
+@derive(Copy, Eq, Show)
+pub enum SettlementMethod {
+    Inda
+    Inga
+    Cove
+    Clrg
+}
+
+pub fn SettlementMethod.parse(s: str) -> SettlementMethod fails { Error } {
+    if s == "INDA" { SettlementMethod.Inda }
+    else if s == "INGA" { SettlementMethod.Inga }
+    else if s == "COVE" { SettlementMethod.Cove }
+    else if s == "CLRG" { SettlementMethod.Clrg }
+    else { fail Error.InvalidSettlementMethod }
+}
+
+pub fn SettlementMethod.as_code(m: SettlementMethod) -> str {
+    match m {
+        .Inda => "INDA"
+        .Inga => "INGA"
+        .Cove => "COVE"
+        .Clrg => "CLRG"
+    }
+}
+
+/// ISO 20022 `ChargeBearerType1Code` (mandatory `ChrgBr` in `pacs.008.001.08`).
+@derive(Copy, Eq, Show)
+pub enum ChargeBearer {
+    Debt
+    Cred
+    Shar
+    Slev
+}
+
+pub fn ChargeBearer.parse(s: str) -> ChargeBearer fails { Error } {
+    if s == "DEBT" { ChargeBearer.Debt }
+    else if s == "CRED" { ChargeBearer.Cred }
+    else if s == "SHAR" { ChargeBearer.Shar }
+    else if s == "SLEV" { ChargeBearer.Slev }
+    else { fail Error.InvalidChargeBearer }
+}
+
+pub fn ChargeBearer.as_code(c: ChargeBearer) -> str {
+    match c {
+        .Debt => "DEBT"
+        .Cred => "CRED"
+        .Shar => "SHAR"
+        .Slev => "SLEV"
+    }
+}
+
+/// ISO 20022 `PaymentMethod3Code` for `pain.001` `PmtInf/PmtMtd`.
+@derive(Copy, Eq, Show)
+pub enum PaymentMethod {
+    Chk
+    Trf
+    Tra
+}
+
+pub fn PaymentMethod.parse(s: str) -> PaymentMethod fails { Error } {
+    if s == "CHK" { PaymentMethod.Chk }
+    else if s == "TRF" { PaymentMethod.Trf }
+    else if s == "TRA" { PaymentMethod.Tra }
+    else { fail Error.InvalidPaymentMethod }
+}
+
+pub fn PaymentMethod.as_code(m: PaymentMethod) -> str {
+    match m {
+        .Chk => "CHK"
+        .Trf => "TRF"
+        .Tra => "TRA"
+    }
+}
+
+/// Single credit transfer instruction inside a `pacs.008.001.08` message (`CdtTrfTxInf`).
+@derive(Eq, Show)
+pub struct CreditTransferTx {
     pub end_to_end_id: str
     pub tx_id: str = ""
     pub uetr: str = ""
     pub amount: Money
     pub settlement_date: str
+    pub charge_bearer: ChargeBearer = ChargeBearer.Slev
     pub debtor_name: str
-    pub debtor_account: str
-    pub debtor_bic: str
+    pub debtor_account: AccountId
+    pub debtor_agent: AgentId
+    pub creditor_agent: AgentId
     pub creditor_name: str
-    pub creditor_account: str
-    pub creditor_bic: str
-    pub remittance_info: str = ""
+    pub creditor_account: AccountId
+    pub remittance_info: Vec<str> = []
 }
 
-/// ISO 20022 `pacs.002` transaction status codes.
+/// ISO 20022 `pacs.008.001.08` FI-to-FI Customer Credit Transfer.
+/// Supports one or more `CdtTrfTxInf` records with `NbOfTxs` and optional `CtrlSum` verification.
+@derive(Eq, Show)
+pub struct Pacs008 {
+    pub msg_id: str
+    pub creation_time: str
+    pub settlement_method: SettlementMethod = SettlementMethod.Clrg
+    pub transactions: Vec<CreditTransferTx>
+}
+
+/// ISO 20022 `ExternalPaymentTransactionStatus1Code` / `ExternalPaymentGroupStatus1Code`.
 @derive(Copy, Eq, Show)
 pub enum PaymentStatus {
-    Acsc
     Accp
+    Acsc
+    Acsp
+    Actc
+    Acwc
+    Acwp
+    Accc
     Pdng
     Rjct
+    Rcvd
+    Part
+    Blck
 }
 
 pub fn PaymentStatus.parse(s: str) -> PaymentStatus fails { Error } {
-    if s == "ACSC" {
-        PaymentStatus.Acsc
-    } else if s == "ACCP" {
-        PaymentStatus.Accp
-    } else if s == "PDNG" {
-        PaymentStatus.Pdng
-    } else if s == "RJCT" {
-        PaymentStatus.Rjct
-    } else {
-        fail Error.InvalidStatus
-    }
+    if s == "ACCP" { PaymentStatus.Accp }
+    else if s == "ACSC" { PaymentStatus.Acsc }
+    else if s == "ACSP" { PaymentStatus.Acsp }
+    else if s == "ACTC" { PaymentStatus.Actc }
+    else if s == "ACWC" { PaymentStatus.Acwc }
+    else if s == "ACWP" { PaymentStatus.Acwp }
+    else if s == "ACCC" { PaymentStatus.Accc }
+    else if s == "PDNG" { PaymentStatus.Pdng }
+    else if s == "RJCT" { PaymentStatus.Rjct }
+    else if s == "RCVD" { PaymentStatus.Rcvd }
+    else if s == "PART" { PaymentStatus.Part }
+    else if s == "BLCK" { PaymentStatus.Blck }
+    else { fail Error.InvalidStatus }
 }
 
 pub fn PaymentStatus.as_code(st: PaymentStatus) -> str {
     match st {
-        .Acsc => "ACSC"
         .Accp => "ACCP"
+        .Acsc => "ACSC"
+        .Acsp => "ACSP"
+        .Actc => "ACTC"
+        .Acwc => "ACWC"
+        .Acwp => "ACWP"
+        .Accc => "ACCC"
         .Pdng => "PDNG"
         .Rjct => "RJCT"
+        .Rcvd => "RCVD"
+        .Part => "PART"
+        .Blck => "BLCK"
     }
 }
 
-/// ISO 20022 `pacs.002` Payment Status Report.
+/// Status reason code (`<Rsn><Cd>` external ISO code 1..=4 chars or `<Rsn><Prtry>` proprietary Max35Text).
+@derive(Eq, Show)
+pub enum ReasonKind {
+    Code(str)
+    Proprietary(str)
+}
+
+/// Single `StsRsnInf` diagnostic block in `pacs.002`.
+@derive(Eq, Show)
+pub struct StatusReason {
+    pub reason: Option<ReasonKind> = .None
+    pub additional_info: Vec<str> = []
+}
+
+/// Transaction-level `OrgnlGrpInf` override inside `pacs.002` `TxInfAndSts`.
+@derive(Eq, Show)
+pub struct OriginalGroupRef {
+    pub orig_msg_id: str
+    pub orig_msg_name_id: str
+}
+
+/// Single `TxInfAndSts` status item inside `pacs.002.001.10`.
+@derive(Eq, Show)
+pub struct TxStatusInfo {
+    pub orig_group_ref: Option<OriginalGroupRef> = .None
+    pub orig_end_to_end_id: str = ""
+    pub orig_tx_id: str = ""
+    pub orig_uetr: str = ""
+    pub status: Option<PaymentStatus> = .None
+    pub reasons: Vec<StatusReason> = []
+}
+
+/// ISO 20022 `pacs.002.001.10` Payment Status Report.
 @derive(Eq, Show)
 pub struct Pacs002 {
     pub msg_id: str
     pub creation_time: str
     pub orig_msg_id: str
-    pub orig_end_to_end_id: str
-    pub orig_uetr: str = ""
-    pub status: PaymentStatus
-    pub reason_code: str = ""
-    pub additional_info: str = ""
+    pub orig_msg_name_id: str
+    pub group_status: Option<PaymentStatus> = .None
+    pub transactions: Vec<TxStatusInfo>
 }
 
-/// Credit/Debit indicator for `camt.053` / `camt.054` statement entries.
+/// Credit/Debit indicator for `camt.053` / `camt.054` balances and entries.
 @derive(Copy, Eq, Show)
 pub enum CreditDebit {
     Crdt
@@ -77,13 +240,9 @@ pub enum CreditDebit {
 }
 
 pub fn CreditDebit.parse(s: str) -> CreditDebit fails { Error } {
-    if s == "CRDT" {
-        CreditDebit.Crdt
-    } else if s == "DBIT" {
-        CreditDebit.Dbit
-    } else {
-        fail Error.InvalidDirection
-    }
+    if s == "CRDT" { CreditDebit.Crdt }
+    else if s == "DBIT" { CreditDebit.Dbit }
+    else { fail Error.InvalidDirection }
 }
 
 pub fn CreditDebit.as_code(d: CreditDebit) -> str {
@@ -93,502 +252,1333 @@ pub fn CreditDebit.as_code(d: CreditDebit) -> str {
     }
 }
 
-/// Single reconciliation entry inside a `camt.053` bank statement or `camt.054` notification.
+/// ISO 20022 `camt` entry status (`BOOK`, `PDNG`, `INFO`).
+@derive(Copy, Eq, Show)
+pub enum EntryStatus {
+    Book
+    Pdng
+    Info
+}
+
+pub fn EntryStatus.parse(s: str) -> EntryStatus fails { Error } {
+    if s == "BOOK" { EntryStatus.Book }
+    else if s == "PDNG" { EntryStatus.Pdng }
+    else if s == "INFO" { EntryStatus.Info }
+    else { fail Error.InvalidEntryStatus }
+}
+
+pub fn EntryStatus.as_code(st: EntryStatus) -> str {
+    match st {
+        .Book => "BOOK"
+        .Pdng => "PDNG"
+        .Info => "INFO"
+    }
+}
+
+/// Mandatory ISO 20022 `BkTxCd/Domn` bank transaction code on `camt.053`/`camt.054` entries.
+@derive(Eq, Show)
+pub struct BankTxCode {
+    pub domain: str
+    pub family: str
+    pub sub_family: str
+}
+
+/// Mandatory `<Bal>` balance record inside a `camt.053.001.08` statement (`OPBD`, `CLBD`, etc.).
+@derive(Eq, Show)
+pub struct StatementBalance {
+    pub code: str
+    pub amount: Money
+    pub direction: CreditDebit
+    pub date: str
+}
+
+/// Single underlying `<TxDtls>` allocation inside a `camt` entry's `<NtryDtls>`.
+@derive(Eq, Show)
+pub struct EntryTxDetail {
+    pub end_to_end_id: str = ""
+    pub tx_id: str = ""
+    pub uetr: str = ""
+    pub amount: Option<Money> = .None
+}
+
+/// Single reconciliation `<Ntry>` inside a `camt.053` statement or `camt.054` notification.
 @derive(Eq, Show)
 pub struct StatementEntry {
     pub amount: Money
     pub direction: CreditDebit
-    pub booking_date: str
-    pub end_to_end_id: str = ""
+    pub reversal: bool = false
+    pub status: EntryStatus = EntryStatus.Book
+    pub booking_date: str = ""
     pub reference: str = ""
+    pub bank_tx_code: BankTxCode
+    pub tx_details: Vec<EntryTxDetail> = []
 }
 
-/// ISO 20022 `camt.053` Bank-to-Customer Statement.
+/// Single `<Stmt>` inside `camt.053.001.08`.
+@derive(Eq, Show)
+pub struct AccountStatement {
+    pub stmt_id: str
+    pub account_id: AccountId
+    pub currency: str = ""
+    pub balances: Vec<StatementBalance>
+    pub entries: Vec<StatementEntry>
+}
+
+/// ISO 20022 `camt.053.001.08` Bank-to-Customer Statement.
 @derive(Eq, Show)
 pub struct Camt053 {
     pub msg_id: str
     pub creation_time: str
-    pub stmt_id: str
-    pub account_id: str
-    pub currency: str
+    pub statements: Vec<AccountStatement>
+}
+
+/// Single `<Ntfctn>` inside `camt.054.001.08`.
+@derive(Eq, Show)
+pub struct AccountNotification {
+    pub ntfctn_id: str
+    pub account_id: AccountId
+    pub currency: str = ""
     pub entries: Vec<StatementEntry>
 }
 
-/// Single credit transfer instruction inside a `pain.001` initiation batch.
+/// ISO 20022 `camt.054.001.08` Bank-to-Customer Debit/Credit Notification.
+@derive(Eq, Show)
+pub struct Camt054 {
+    pub msg_id: str
+    pub creation_time: str
+    pub notifications: Vec<AccountNotification>
+}
+
+/// Single credit transfer instruction inside a `pain.001` `PmtInf` group.
 @derive(Eq, Show)
 pub struct InitiationTransfer {
     pub end_to_end_id: str
+    pub uetr: str = ""
     pub amount: Money
+    pub creditor_agent: Option<AgentId> = .None
     pub creditor_name: str
-    pub creditor_account: str
-    pub creditor_bic: str = ""
-    pub remittance_info: str = ""
+    pub creditor_account: AccountId
+    pub remittance_info: Vec<str> = []
 }
 
-/// ISO 20022 `pain.001` Customer Credit Transfer Initiation.
+/// Single `<PmtInf>` payment instruction group inside `pain.001.001.09`.
+@derive(Eq, Show)
+pub struct PaymentInstruction {
+    pub payment_info_id: str
+    pub payment_method: PaymentMethod = PaymentMethod.Trf
+    pub requested_execution_date: str
+    pub debtor_name: str
+    pub debtor_account: AccountId
+    pub debtor_agent: AgentId
+    pub transfers: Vec<InitiationTransfer>
+}
+
+/// ISO 20022 `pain.001.001.09` Customer Credit Transfer Initiation.
 @derive(Eq, Show)
 pub struct Pain001 {
     pub msg_id: str
     pub creation_time: str
     pub initiating_party: str
-    pub payment_info_id: str
-    pub requested_execution_date: str
-    pub debtor_name: str
-    pub debtor_account: str
-    pub debtor_bic: str
-    pub transfers: Vec<InitiationTransfer>
+    pub payment_infos: Vec<PaymentInstruction>
 }
 
-priv fn extract_account_id(acct_el: view XmlElement) -> str fails { Error } {
-    let iban: str = acct_el.optional_text(["Id", "IBAN"])
-    if !iban.is_empty() {
-        return iban
+// ---------- Shared Parsing Helpers ----------
+
+priv fn require_document_root(
+    doc: XmlElement,
+    expected_ns: str,
+    expected_body: str,
+) -> view XmlElement fails { Error } {
+    if doc.local != "Document" {
+        fail Error.UnsupportedMessage
     }
-    let other: str = acct_el.optional_text(["Id", "Othr", "Id"])
-    if !other.is_empty() {
-        return other
+    if doc.ns_uri != expected_ns {
+        fail Error.NamespaceMismatch
     }
-    fail Error.MissingElement
+    if doc.children.len() != 1 {
+        fail Error.UnsupportedStructure
+    }
+    doc.require_child_unique(expected_ns, expected_body)?
 }
 
-priv fn parse_money_element(el: view XmlElement) -> Money fails { Error } {
+priv fn extract_account_id(acct_el: view XmlElement, ns: str) -> AccountId fails { Error } {
+    let id_el: view XmlElement = acct_el.require_child_unique(ns, "Id")?
+    let iban_opt: Option<str> = id_el.optional_text(ns, ["IBAN"])?
+    let othr_el: Option<view XmlElement> = id_el.child_unique(ns, "Othr")?
+    if iban_opt is .Some(_) && othr_el is .Some(_) {
+        fail Error.UnsupportedStructure
+    }
+    match iban_opt {
+        .Some(iban) => {
+            validate_iban(iban)?
+            return AccountId.Iban(iban)
+        }
+        .None => {}
+    }
+    match othr_el {
+        .Some(o) => {
+            let other: str = o.require_text(ns, ["Id"])?
+            validate_iso_text(other, 1, 34)?
+            AccountId.Other(other)
+        }
+        .None => fail Error.MissingElement
+    }
+}
+
+priv fn extract_agent_id(agt_el: view XmlElement, ns: str) -> AgentId fails { Error } {
+    let fi: view XmlElement = agt_el.require_child_unique(ns, "FinInstnId")?
+    let bic_opt: Option<str> = fi.optional_text(ns, ["BICFI"])?
+    let clr_el: Option<view XmlElement> = fi.child_unique(ns, "ClrSysMmbId")?
+    if bic_opt is .Some(_) && clr_el is .Some(_) {
+        fail Error.UnsupportedStructure
+    }
+    match bic_opt {
+        .Some(bic) => {
+            validate_bic(bic)?
+            return AgentId.Bic(bic)
+        }
+        .None => {}
+    }
+    match clr_el {
+        .Some(c) => {
+            let mmb: str = c.require_text(ns, ["MmbId"])?
+            validate_iso_text(mmb, 1, 35)?
+            AgentId.ClrSysMmbId(mmb)
+        }
+        .None => fail Error.MissingElement
+    }
+}
+
+priv fn parse_money_element(el: view XmlElement, require_positive: bool) -> Money fails { Error } {
     let ccy: str = match el.attr_value("Ccy") {
         .Some(c) => c
         .None => fail Error.InvalidCurrency
     }
-    Money.parse(ccy, el.text.trim())?
+    let text: str = el.leaf_text()?.trim()
+    let m: Money = Money.parse(ccy, text)?
+    if require_positive && m.minor_units() == 0 {
+        fail Error.InvalidMoney
+    }
+    m
 }
 
-priv fn push_tag(mut out: std.bytes.Bytes, name: str, value: str) {
+priv fn parse_date_or_datetime(el: view XmlElement, ns: str) -> str fails { Error } {
+    let dt_opt: Option<str> = el.optional_text(ns, ["Dt"])?
+    let dttm_opt: Option<str> = el.optional_text(ns, ["DtTm"])?
+    if dt_opt is .Some(_) && dttm_opt is .Some(_) {
+        fail Error.UnsupportedStructure
+    }
+    match dt_opt {
+        .Some(d) => {
+            validate_iso_date(d)?
+            return d
+        }
+        .None => {}
+    }
+    match dttm_opt {
+        .Some(dt) => {
+            validate_iso_datetime(dt)?
+            dt
+        }
+        .None => fail Error.MissingElement
+    }
+}
+
+priv fn validate_date_or_datetime(s: str) -> bool fails { Error } {
+    if (try validate_iso_date(s)).is_ok() {
+        return false // date-only
+    }
+    validate_iso_datetime(s)?
+    true // datetime
+}
+
+priv fn extract_remittance_ustrd(tx: view XmlElement, ns: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let rmt: view XmlElement = match tx.child_unique(ns, "RmtInf")? {
+        .Some(r) => r
+        .None => return out
+    }
+    // Reject structured remittance rather than silently dropping creditor references.
+    if rmt.child_unique(ns, "Strd")? is .Some(_) {
+        fail Error.UnsupportedStructure
+    }
+    let idxs: Vec<u64> = rmt.children_matching(ns, "Ustrd")?
+    for idx in idxs {
+        let u: view XmlElement = rmt.children.get_view(idx) ?? continue
+        let t: str = u.leaf_text()?.trim()
+        validate_iso_text(t, 1, 140)?
+        out.push(t)
+    }
+    out
+}
+
+priv fn parse_nb_of_txs(text: str) -> u64 fails { Error } {
+    let b: [u8] = text
+    if b.len() == 0 || b.len() > 15 {
+        fail Error.TransactionCountMismatch
+    }
+    let v: u64 = 0
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch < '0' || ch > '9' {
+            fail Error.TransactionCountMismatch
+        }
+        let v10: u64 = v.checked_mul(10) catch { _ => fail Error.TransactionCountMismatch }
+        v = v10.checked_add((ch - '0').to_u64()) catch { _ => fail Error.TransactionCountMismatch }
+    }
+    v
+}
+
+priv fn verify_ctrl_sum(ctrl_text: str, amounts: Vec<Money>) fails { Error } {
+    if amounts.is_empty() {
+        fail Error.ControlTotalMismatch
+    }
+    // Determine common scale; reject mixed-scale CtrlSum ambiguity rather than guessing.
+    let scale: u8 = amounts[0].scale()
+    let sum: u64 = 0
+    for m in amounts {
+        if m.scale() != scale {
+            fail Error.UnsupportedStructure
+        }
+        sum = sum.checked_add(m.minor_units()) catch { _ => fail Error.ControlTotalMismatch }
+    }
+    let expected: u64 = parse_decimal_at_scale(ctrl_text, scale)?
+    if sum != expected {
+        fail Error.ControlTotalMismatch
+    }
+}
+
+priv fn parse_xml_bool(s: str) -> bool fails { Error } {
+    if s == "true" || s == "1" {
+        true
+    } else if s == "false" || s == "0" {
+        false
+    } else {
+        fail Error.InvalidFieldValue
+    }
+}
+
+// ---------- Shared Serialization Helpers ----------
+
+priv fn push_tag(mut out: std.bytes.Bytes, name: str, value: str) fails { Error } {
     out.push_byte('<')
     out.push_str(name)
     out.push_byte('>')
-    push_xml_escaped(mut out, value)
+    push_xml_escaped(mut out, value)?
     out.push_str("</")
     out.push_str(name)
     out.push_byte('>')
 }
 
-priv fn push_account_xml(mut out: std.bytes.Bytes, tag: str, acct_id: str) {
+priv fn push_account_xml(mut out: std.bytes.Bytes, tag: str, acct: AccountId) fails { Error } {
+    acct.validate()?
     out.push_byte('<')
     out.push_str(tag)
     out.push_str("><Id>")
-    let is_iban: bool = (try validate_iban(acct_id)).is_ok()
-    if is_iban {
-        push_tag(mut out, "IBAN", acct_id)
-    } else {
-        out.push_str("<Othr>")
-        push_tag(mut out, "Id", acct_id)
-        out.push_str("</Othr>")
+    match acct {
+        .Iban(v) => push_tag(mut out, "IBAN", v)?
+        .Other(v) => {
+            out.push_str("<Othr>")
+            push_tag(mut out, "Id", v)?
+            out.push_str("</Othr>")
+        }
     }
     out.push_str("</Id></")
     out.push_str(tag)
     out.push_byte('>')
 }
 
-/// Parses and validates an ISO 20022 `pacs.008` XML document.
-pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
-    let doc: XmlElement = parse_xml(xml_str)?
-    let body: view XmlElement = match doc.child_view("FIToFICstmrCdtTrf") {
-        .Some(b) => b
-        .None => fail Error.UnsupportedMessage
+priv fn push_agent_xml(mut out: std.bytes.Bytes, tag: str, agt: AgentId) fails { Error } {
+    agt.validate()?
+    out.push_byte('<')
+    out.push_str(tag)
+    out.push_str("><FinInstnId>")
+    match agt {
+        .Bic(v) => push_tag(mut out, "BICFI", v)?
+        .ClrSysMmbId(v) => {
+            out.push_str("<ClrSysMmbId>")
+            push_tag(mut out, "MmbId", v)?
+            out.push_str("</ClrSysMmbId>")
+        }
     }
-    let msg_id: str = body.require_text(["GrpHdr", "MsgId"])?
-    let creation_time: str = body.require_text(["GrpHdr", "CreDtTm"])?
-    let tx: view XmlElement = match body.child_view("CdtTrfTxInf") {
-        .Some(t) => t
-        .None => fail Error.MissingElement
-    }
-    let end_to_end_id: str = tx.require_text(["PmtId", "EndToEndId"])?
-    let tx_id: str = tx.optional_text(["PmtId", "TxId"])
-    let uetr: str = tx.optional_text(["PmtId", "UETR"])
-    if !uetr.is_empty() {
-        validate_uetr(uetr)?
-    }
-    let amt_el: view XmlElement = match tx.child_view("IntrBkSttlmAmt") {
-        .Some(a) => a
-        .None => fail Error.MissingElement
-    }
-    let amount: Money = parse_money_element(amt_el)?
-    let settlement_date: str = tx.optional_text(["IntrBkSttlmDt"])
-    let final_sttlm_date: str = if settlement_date.is_empty() {
-        body.require_text(["GrpHdr", "IntrBkSttlmDt"])?
-    } else {
-        settlement_date
-    }
-    let debtor_name: str = tx.require_text(["Dbtr", "Nm"])?
-    let dbtr_acct_el: view XmlElement = match tx.child_view("DbtrAcct") {
-        .Some(a) => a
-        .None => fail Error.MissingElement
-    }
-    let debtor_account: str = extract_account_id(dbtr_acct_el)?
-    let debtor_bic: str = tx.require_text(["DbtrAgt", "FinInstnId", "BICFI"])?
-    validate_bic(debtor_bic)?
-
-    let creditor_name: str = tx.require_text(["Cdtr", "Nm"])?
-    let cdtr_acct_el: view XmlElement = match tx.child_view("CdtrAcct") {
-        .Some(a) => a
-        .None => fail Error.MissingElement
-    }
-    let creditor_account: str = extract_account_id(cdtr_acct_el)?
-    let creditor_bic: str = tx.require_text(["CdtrAgt", "FinInstnId", "BICFI"])?
-    validate_bic(creditor_bic)?
-
-    let remittance_info: str = tx.optional_text(["RmtInf", "Ustrd"])
-    Pacs008 {
-        msg_id,
-        creation_time,
-        end_to_end_id,
-        tx_id,
-        uetr,
-        amount,
-        settlement_date: final_sttlm_date,
-        debtor_name,
-        debtor_account,
-        debtor_bic,
-        creditor_name,
-        creditor_account,
-        creditor_bic,
-        remittance_info,
-    }
+    out.push_str("</FinInstnId></")
+    out.push_str(tag)
+    out.push_byte('>')
 }
 
-/// Serializes a validated `Pacs008` into canonical ISO 20022 XML.
+priv fn push_money_tag(mut out: std.bytes.Bytes, tag: str, m: Money, require_positive: bool) fails { Error } {
+    m.validate()?
+    if require_positive && m.minor_units() == 0 {
+        fail Error.InvalidMoney
+    }
+    out.push_byte('<')
+    out.push_str(tag)
+    out.push_str(" Ccy=\"")
+    push_xml_escaped(mut out, m.currency())?
+    out.push_str("\">")
+    out.push_str(m.format_amount())
+    out.push_str("</")
+    out.push_str(tag)
+    out.push_byte('>')
+}
+
+priv fn push_date_choice_tag(mut out: std.bytes.Bytes, tag: str, val: str) fails { Error } {
+    let is_dt: bool = validate_date_or_datetime(val)?
+    out.push_byte('<')
+    out.push_str(tag)
+    out.push_byte('>')
+    if is_dt {
+        push_tag(mut out, "DtTm", val)?
+    } else {
+        push_tag(mut out, "Dt", val)?
+    }
+    out.push_str("</")
+    out.push_str(tag)
+    out.push_byte('>')
+}
+
+priv fn push_remittance_xml(mut out: std.bytes.Bytes, lines: Vec<str>) fails { Error } {
+    if lines.is_empty() {
+        return
+    }
+    out.push_str("<RmtInf>")
+    for line in lines {
+        validate_iso_text(line, 1, 140)?
+        push_tag(mut out, "Ustrd", line)?
+    }
+    out.push_str("</RmtInf>")
+}
+
+priv fn u64_to_str(v: u64) -> str {
+    let out: str = ""
+    std.text.push_u64(mut out, v)
+    out
+}
+
+// ============================================================
+// 1. pacs.008.001.08 — FI-to-FI Customer Credit Transfer
+// ============================================================
+
+/// Parses and validates an ISO 20022 `pacs.008.001.08` XML document.
+/// Preserves all `CdtTrfTxInf` records and verifies `NbOfTxs`, optional `CtrlSum`,
+/// `SttlmMtd`, `ChrgBr`, namespace URI, IBAN/BIC/UETR, and dates.
+pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
+    let doc: XmlElement = parse_xml(xml_str)?
+    let body: view XmlElement = require_document_root(doc, NS_PACS_008, "FIToFICstmrCdtTrf")?
+    let grp: view XmlElement = body.require_child_unique(NS_PACS_008, "GrpHdr")?
+
+    let msg_id: str = grp.require_text(NS_PACS_008, ["MsgId"])?
+    validate_iso_text(msg_id, 1, 35)?
+    let creation_time: str = grp.require_text(NS_PACS_008, ["CreDtTm"])?
+    validate_iso_datetime(creation_time)?
+    let declared_nb: u64 = parse_nb_of_txs(grp.require_text(NS_PACS_008, ["NbOfTxs"])?)?
+    let ctrl_sum_opt: Option<str> = grp.optional_text(NS_PACS_008, ["CtrlSum"])?
+    let grp_sttlm_dt: Option<str> = grp.optional_text(NS_PACS_008, ["IntrBkSttlmDt"])?
+    if grp_sttlm_dt is .Some(d) {
+        validate_iso_date(d)?
+    }
+    let settlement_method: SettlementMethod = SettlementMethod.parse(
+        grp.require_text(NS_PACS_008, ["SttlmInf", "SttlmMtd"])?
+    )?
+
+    let tx_idxs: Vec<u64> = body.children_matching(NS_PACS_008, "CdtTrfTxInf")?
+    if tx_idxs.is_empty() {
+        fail Error.MissingElement
+    }
+    if tx_idxs.len() != declared_nb {
+        fail Error.TransactionCountMismatch
+    }
+
+    let transactions: Vec<CreditTransferTx> = []
+    let amounts: Vec<Money> = []
+    for idx in tx_idxs {
+        let tx: view XmlElement = body.children.get_view(idx) ?? continue
+        let end_to_end_id: str = tx.require_text(NS_PACS_008, ["PmtId", "EndToEndId"])?
+        validate_iso_text(end_to_end_id, 1, 35)?
+        let tx_id: str = match tx.optional_text(NS_PACS_008, ["PmtId", "TxId"])? {
+            .Some(v) => {
+                validate_iso_text(v, 1, 35)?
+                v
+            }
+            .None => ""
+        }
+        let uetr: str = match tx.optional_text(NS_PACS_008, ["PmtId", "UETR"])? {
+            .Some(v) => {
+                validate_uetr(v)?
+                v
+            }
+            .None => ""
+        }
+        let amt_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "IntrBkSttlmAmt")?
+        let amount: Money = parse_money_element(amt_el, true)?
+        let tx_sttlm_dt: Option<str> = tx.optional_text(NS_PACS_008, ["IntrBkSttlmDt"])?
+        let settlement_date: str = match tx_sttlm_dt {
+            .Some(d) => {
+                validate_iso_date(d)?
+                d
+            }
+            .None => match grp_sttlm_dt {
+                .Some(gd) => gd.clone()
+                .None => fail Error.MissingElement
+            }
+        }
+        let charge_bearer: ChargeBearer = ChargeBearer.parse(
+            tx.require_text(NS_PACS_008, ["ChrgBr"])?
+        )?
+        let debtor_name: str = tx.require_text(NS_PACS_008, ["Dbtr", "Nm"])?
+        validate_iso_text(debtor_name, 1, 140)?
+        let dbtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "DbtrAcct")?
+        let debtor_account: AccountId = extract_account_id(dbtr_acct_el, NS_PACS_008)?
+        let dbtr_agt_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "DbtrAgt")?
+        let debtor_agent: AgentId = extract_agent_id(dbtr_agt_el, NS_PACS_008)?
+
+        let cdtr_agt_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "CdtrAgt")?
+        let creditor_agent: AgentId = extract_agent_id(cdtr_agt_el, NS_PACS_008)?
+        let creditor_name: str = tx.require_text(NS_PACS_008, ["Cdtr", "Nm"])?
+        validate_iso_text(creditor_name, 1, 140)?
+        let cdtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "CdtrAcct")?
+        let creditor_account: AccountId = extract_account_id(cdtr_acct_el, NS_PACS_008)?
+
+        let remittance_info: Vec<str> = extract_remittance_ustrd(tx, NS_PACS_008)?
+        amounts.push(amount.clone())
+        transactions.push(CreditTransferTx {
+            end_to_end_id,
+            tx_id,
+            uetr,
+            amount,
+            settlement_date,
+            charge_bearer,
+            debtor_name,
+            debtor_account,
+            debtor_agent,
+            creditor_agent,
+            creditor_name,
+            creditor_account,
+            remittance_info,
+        })
+    }
+
+    if ctrl_sum_opt is .Some(cs) {
+        verify_ctrl_sum(cs, amounts)?
+    }
+
+    Pacs008 { msg_id, creation_time, settlement_method, transactions }
+}
+
+/// Serializes a validated `Pacs008` into XSD-compliant `pacs.008.001.08` XML
+/// (including mandatory `ChrgBr` and schema-ordered `CdtrAgt` before `Cdtr`/`CdtrAcct`).
 pub fn serialize_pacs008(msg: Pacs008) -> str fails { Error } {
-    validate_bic(msg.debtor_bic)?
-    validate_bic(msg.creditor_bic)?
-    if !msg.uetr.is_empty() {
-        validate_uetr(msg.uetr)?
+    validate_iso_text(msg.msg_id, 1, 35)?
+    validate_iso_datetime(msg.creation_time)?
+    if msg.transactions.is_empty() {
+        fail Error.MissingElement
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     out.push_str("<Document xmlns=\"")
     out.push_str(NS_PACS_008)
     out.push_str("\"><FIToFICstmrCdtTrf><GrpHdr>")
-    push_tag(mut out, "MsgId", msg.msg_id)
-    push_tag(mut out, "CreDtTm", msg.creation_time)
-    push_tag(mut out, "NbOfTxs", "1")
-    out.push_str("<SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf></GrpHdr><CdtTrfTxInf><PmtId>")
-    push_tag(mut out, "EndToEndId", msg.end_to_end_id)
-    if !msg.tx_id.is_empty() { push_tag(mut out, "TxId", msg.tx_id) }
-    if !msg.uetr.is_empty() { push_tag(mut out, "UETR", msg.uetr) }
-    out.push_str("</PmtId><IntrBkSttlmAmt Ccy=\"")
-    push_xml_escaped(mut out, msg.amount.currency)
-    out.push_str("\">")
-    out.push_str(msg.amount.format_amount())
-    out.push_str("</IntrBkSttlmAmt>")
-    push_tag(mut out, "IntrBkSttlmDt", msg.settlement_date)
-    out.push_str("<Dbtr>")
-    push_tag(mut out, "Nm", msg.debtor_name)
-    out.push_str("</Dbtr>")
-    push_account_xml(mut out, "DbtrAcct", msg.debtor_account)
-    out.push_str("<DbtrAgt><FinInstnId>")
-    push_tag(mut out, "BICFI", msg.debtor_bic)
-    out.push_str("</FinInstnId></DbtrAgt><Cdtr>")
-    push_tag(mut out, "Nm", msg.creditor_name)
-    out.push_str("</Cdtr>")
-    push_account_xml(mut out, "CdtrAcct", msg.creditor_account)
-    out.push_str("<CdtrAgt><FinInstnId>")
-    push_tag(mut out, "BICFI", msg.creditor_bic)
-    out.push_str("</FinInstnId></CdtrAgt>")
-    if !msg.remittance_info.is_empty() {
-        out.push_str("<RmtInf>")
-        push_tag(mut out, "Ustrd", msg.remittance_info)
-        out.push_str("</RmtInf>")
+    push_tag(mut out, "MsgId", msg.msg_id)?
+    push_tag(mut out, "CreDtTm", msg.creation_time)?
+    push_tag(mut out, "NbOfTxs", u64_to_str(msg.transactions.len()))?
+    out.push_str("<SttlmInf>")
+    push_tag(mut out, "SttlmMtd", msg.settlement_method.as_code())?
+    out.push_str("</SttlmInf></GrpHdr>")
+
+    for tx in msg.transactions {
+        validate_iso_text(tx.end_to_end_id, 1, 35)?
+        if !tx.tx_id.is_empty() { validate_iso_text(tx.tx_id, 1, 35)? }
+        if !tx.uetr.is_empty() { validate_uetr(tx.uetr)? }
+        validate_iso_date(tx.settlement_date)?
+        validate_iso_text(tx.debtor_name, 1, 140)?
+        validate_iso_text(tx.creditor_name, 1, 140)?
+
+        out.push_str("<CdtTrfTxInf><PmtId>")
+        push_tag(mut out, "EndToEndId", tx.end_to_end_id)?
+        if !tx.tx_id.is_empty() { push_tag(mut out, "TxId", tx.tx_id)? }
+        if !tx.uetr.is_empty() { push_tag(mut out, "UETR", tx.uetr)? }
+        out.push_str("</PmtId>")
+        push_money_tag(mut out, "IntrBkSttlmAmt", tx.amount, true)?
+        push_tag(mut out, "IntrBkSttlmDt", tx.settlement_date)?
+        push_tag(mut out, "ChrgBr", tx.charge_bearer.as_code())?
+        out.push_str("<Dbtr>")
+        push_tag(mut out, "Nm", tx.debtor_name)?
+        out.push_str("</Dbtr>")
+        push_account_xml(mut out, "DbtrAcct", tx.debtor_account)?
+        push_agent_xml(mut out, "DbtrAgt", tx.debtor_agent)?
+        // XSD sequence: CdtrAgt MUST precede Cdtr and CdtrAcct.
+        push_agent_xml(mut out, "CdtrAgt", tx.creditor_agent)?
+        out.push_str("<Cdtr>")
+        push_tag(mut out, "Nm", tx.creditor_name)?
+        out.push_str("</Cdtr>")
+        push_account_xml(mut out, "CdtrAcct", tx.creditor_account)?
+        push_remittance_xml(mut out, tx.remittance_info)?
+        out.push_str("</CdtTrfTxInf>")
     }
-    out.push_str("</CdtTrfTxInf></FIToFICstmrCdtTrf></Document>")
+
+    out.push_str("</FIToFICstmrCdtTrf></Document>")
     out.to_str() catch { _ => fail Error.InvalidXml }
 }
 
-/// Parses an ISO 20022 `pacs.002` Payment Status Report.
+// ============================================================
+// 2. pacs.002.001.10 — Payment Status Report
+// ============================================================
+
+/// Parses an ISO 20022 `pacs.002.001.10` Payment Status Report.
+/// Preserves all `TxInfAndSts` entries, transaction-level `OrgnlGrpInf`, group status `GrpSts`,
+/// mandatory `OrgnlMsgNmId`, and all `StsRsnInf` blocks.
 pub fn parse_pacs002(xml_str: str) -> Pacs002 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
-    let body: view XmlElement = match doc.child_view("FIToFIPmtStsRpt") {
-        .Some(b) => b
-        .None => fail Error.UnsupportedMessage
+    let body: view XmlElement = require_document_root(doc, NS_PACS_002, "FIToFIPmtStsRpt")?
+    let grp: view XmlElement = body.require_child_unique(NS_PACS_002, "GrpHdr")?
+    let msg_id: str = grp.require_text(NS_PACS_002, ["MsgId"])?
+    validate_iso_text(msg_id, 1, 35)?
+    let creation_time: str = grp.require_text(NS_PACS_002, ["CreDtTm"])?
+    validate_iso_datetime(creation_time)?
+
+    let org_grp: view XmlElement = body.require_child_unique(NS_PACS_002, "OrgnlGrpInfAndSts")?
+    let orig_msg_id: str = org_grp.require_text(NS_PACS_002, ["OrgnlMsgId"])?
+    validate_iso_text(orig_msg_id, 1, 35)?
+    let orig_msg_name_id: str = org_grp.require_text(NS_PACS_002, ["OrgnlMsgNmId"])?
+    validate_iso_text(orig_msg_name_id, 1, 35)?
+    let group_status: Option<PaymentStatus> = match org_grp.optional_text(NS_PACS_002, ["GrpSts"])? {
+        .Some(s) => .Some(PaymentStatus.parse(s)?)
+        .None => .None
     }
-    let msg_id: str = body.require_text(["GrpHdr", "MsgId"])?
-    let creation_time: str = body.require_text(["GrpHdr", "CreDtTm"])?
-    let orig_msg_id: str = body.require_text(["OrgnlGrpInfAndSts", "OrgnlMsgId"])?
-    let tx: view XmlElement = match body.child_view("TxInfAndSts") {
-        .Some(t) => t
-        .None => fail Error.MissingElement
+
+    let tx_idxs: Vec<u64> = body.children_matching(NS_PACS_002, "TxInfAndSts")?
+    let transactions: Vec<TxStatusInfo> = []
+    for idx in tx_idxs {
+        let tx: view XmlElement = body.children.get_view(idx) ?? continue
+        let orig_group_ref: Option<OriginalGroupRef> = match tx.child_unique(NS_PACS_002, "OrgnlGrpInf")? {
+            .Some(og) => {
+                let omid: str = og.require_text(NS_PACS_002, ["OrgnlMsgId"])?
+                validate_iso_text(omid, 1, 35)?
+                let omnid: str = og.require_text(NS_PACS_002, ["OrgnlMsgNmId"])?
+                validate_iso_text(omnid, 1, 35)?
+                .Some(OriginalGroupRef { orig_msg_id: omid, orig_msg_name_id: omnid })
+            }
+            .None => .None
+        }
+        let orig_end_to_end_id: str = match tx.optional_text(NS_PACS_002, ["OrgnlEndToEndId"])? {
+            .Some(v) => {
+                validate_iso_text(v, 1, 35)?
+                v
+            }
+            .None => ""
+        }
+        let orig_tx_id: str = match tx.optional_text(NS_PACS_002, ["OrgnlTxId"])? {
+            .Some(v) => {
+                validate_iso_text(v, 1, 35)?
+                v
+            }
+            .None => ""
+        }
+        let orig_uetr: str = match tx.optional_text(NS_PACS_002, ["OrgnlUETR"])? {
+            .Some(v) => {
+                validate_uetr(v)?
+                v
+            }
+            .None => ""
+        }
+        let status: Option<PaymentStatus> = match tx.optional_text(NS_PACS_002, ["TxSts"])? {
+            .Some(s) => .Some(PaymentStatus.parse(s)?)
+            .None => .None
+        }
+        let rsn_idxs: Vec<u64> = tx.children_matching(NS_PACS_002, "StsRsnInf")?
+        let reasons: Vec<StatusReason> = []
+        for ridx in rsn_idxs {
+            let rinfo: view XmlElement = tx.children.get_view(ridx) ?? continue
+            let reason: Option<ReasonKind> = match rinfo.child_unique(NS_PACS_002, "Rsn")? {
+                .Some(r) => {
+                    let cd_opt: Option<str> = r.optional_text(NS_PACS_002, ["Cd"])?
+                    let pr_opt: Option<str> = r.optional_text(NS_PACS_002, ["Prtry"])?
+                    if cd_opt is .Some(_) && pr_opt is .Some(_) {
+                        fail Error.UnsupportedStructure
+                    }
+                    match cd_opt {
+                        .Some(cd) => {
+                            validate_external_code(cd, 4)?
+                            .Some(ReasonKind.Code(cd))
+                        }
+                        .None => match pr_opt {
+                            .Some(pr) => {
+                                validate_iso_text(pr, 1, 35)?
+                                .Some(ReasonKind.Proprietary(pr))
+                            }
+                            .None => fail Error.MissingElement
+                        }
+                    }
+                }
+                .None => .None
+            }
+            let add_idxs: Vec<u64> = rinfo.children_matching(NS_PACS_002, "AddtlInf")?
+            let additional_info: Vec<str> = []
+            for aidx in add_idxs {
+                let ael: view XmlElement = rinfo.children.get_view(aidx) ?? continue
+                let at: str = ael.leaf_text()?.trim()
+                validate_iso_text(at, 1, 105)?
+                additional_info.push(at)
+            }
+            reasons.push(StatusReason { reason, additional_info })
+        }
+        transactions.push(TxStatusInfo {
+            orig_group_ref,
+            orig_end_to_end_id,
+            orig_tx_id,
+            orig_uetr,
+            status,
+            reasons,
+        })
     }
-    let orig_end_to_end_id: str = tx.require_text(["OrgnlEndToEndId"])?
-    let orig_uetr: str = tx.optional_text(["OrgnlUETR"])
-    if !orig_uetr.is_empty() {
-        validate_uetr(orig_uetr)?
+
+    if group_status is .None && transactions.is_empty() {
+        fail Error.MissingElement
     }
-    let status: PaymentStatus = PaymentStatus.parse(tx.require_text(["TxSts"])?)?
-    let reason_code: str = tx.optional_text(["StsRsnInf", "Rsn", "Cd"])
-    let additional_info: str = tx.optional_text(["StsRsnInf", "AddtlInf"])
+
     Pacs002 {
         msg_id,
         creation_time,
         orig_msg_id,
-        orig_end_to_end_id,
-        orig_uetr,
-        status,
-        reason_code,
-        additional_info,
+        orig_msg_name_id,
+        group_status,
+        transactions,
     }
 }
 
-/// Serializes a `Pacs002` status report into ISO 20022 XML.
+/// Serializes a `Pacs002` status report into XSD-compliant `pacs.002.001.10` XML.
 pub fn serialize_pacs002(msg: Pacs002) -> str fails { Error } {
-    if !msg.orig_uetr.is_empty() {
-        validate_uetr(msg.orig_uetr)?
+    validate_iso_text(msg.msg_id, 1, 35)?
+    validate_iso_datetime(msg.creation_time)?
+    validate_iso_text(msg.orig_msg_id, 1, 35)?
+    validate_iso_text(msg.orig_msg_name_id, 1, 35)?
+    if msg.group_status is .None && msg.transactions.is_empty() {
+        fail Error.MissingElement
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(768)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     out.push_str("<Document xmlns=\"")
     out.push_str(NS_PACS_002)
     out.push_str("\"><FIToFIPmtStsRpt><GrpHdr>")
-    push_tag(mut out, "MsgId", msg.msg_id)
-    push_tag(mut out, "CreDtTm", msg.creation_time)
+    push_tag(mut out, "MsgId", msg.msg_id)?
+    push_tag(mut out, "CreDtTm", msg.creation_time)?
     out.push_str("</GrpHdr><OrgnlGrpInfAndSts>")
-    push_tag(mut out, "OrgnlMsgId", msg.orig_msg_id)
-    out.push_str("</OrgnlGrpInfAndSts><TxInfAndSts>")
-    push_tag(mut out, "OrgnlEndToEndId", msg.orig_end_to_end_id)
-    if !msg.orig_uetr.is_empty() { push_tag(mut out, "OrgnlUETR", msg.orig_uetr) }
-    push_tag(mut out, "TxSts", msg.status.as_code())
-    if !msg.reason_code.is_empty() || !msg.additional_info.is_empty() {
-        out.push_str("<StsRsnInf>")
-        if !msg.reason_code.is_empty() {
-            out.push_str("<Rsn>")
-            push_tag(mut out, "Cd", msg.reason_code)
-            out.push_str("</Rsn>")
-        }
-        if !msg.additional_info.is_empty() {
-            push_tag(mut out, "AddtlInf", msg.additional_info)
-        }
-        out.push_str("</StsRsnInf>")
+    push_tag(mut out, "OrgnlMsgId", msg.orig_msg_id)?
+    push_tag(mut out, "OrgnlMsgNmId", msg.orig_msg_name_id)?
+    if msg.group_status is .Some(gs) {
+        push_tag(mut out, "GrpSts", gs.as_code())?
     }
-    out.push_str("</TxInfAndSts></FIToFIPmtStsRpt></Document>")
+    out.push_str("</OrgnlGrpInfAndSts>")
+
+    for tx in msg.transactions {
+        out.push_str("<TxInfAndSts>")
+        if tx.orig_group_ref is .Some(og) {
+            validate_iso_text(og.orig_msg_id, 1, 35)?
+            validate_iso_text(og.orig_msg_name_id, 1, 35)?
+            out.push_str("<OrgnlGrpInf>")
+            push_tag(mut out, "OrgnlMsgId", og.orig_msg_id)?
+            push_tag(mut out, "OrgnlMsgNmId", og.orig_msg_name_id)?
+            out.push_str("</OrgnlGrpInf>")
+        }
+        if !tx.orig_end_to_end_id.is_empty() {
+            validate_iso_text(tx.orig_end_to_end_id, 1, 35)?
+            push_tag(mut out, "OrgnlEndToEndId", tx.orig_end_to_end_id)?
+        }
+        if !tx.orig_tx_id.is_empty() {
+            validate_iso_text(tx.orig_tx_id, 1, 35)?
+            push_tag(mut out, "OrgnlTxId", tx.orig_tx_id)?
+        }
+        if !tx.orig_uetr.is_empty() {
+            validate_uetr(tx.orig_uetr)?
+            push_tag(mut out, "OrgnlUETR", tx.orig_uetr)?
+        }
+        if tx.status is .Some(st) {
+            push_tag(mut out, "TxSts", st.as_code())?
+        }
+        for r in tx.reasons {
+            out.push_str("<StsRsnInf>")
+            if r.reason is .Some(rk) {
+                out.push_str("<Rsn>")
+                match rk {
+                    .Code(cd) => {
+                        validate_external_code(cd, 4)?
+                        push_tag(mut out, "Cd", cd)?
+                    }
+                    .Proprietary(pr) => {
+                        validate_iso_text(pr, 1, 35)?
+                        push_tag(mut out, "Prtry", pr)?
+                    }
+                }
+                out.push_str("</Rsn>")
+            }
+            for info in r.additional_info {
+                validate_iso_text(info, 1, 105)?
+                push_tag(mut out, "AddtlInf", info)?
+            }
+            out.push_str("</StsRsnInf>")
+        }
+        out.push_str("</TxInfAndSts>")
+    }
+
+    out.push_str("</FIToFIPmtStsRpt></Document>")
     out.to_str() catch { _ => fail Error.InvalidXml }
 }
 
-/// Parses an ISO 20022 `camt.053` Bank-to-Customer Statement (and supports `camt.054` `Ntfctn` wrapper).
-pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
-    let doc: XmlElement = parse_xml(xml_str)?
-    let body: view XmlElement = match doc.child_view("BkToCstmrStmt") {
-        .Some(b) => b
-        .None => match doc.child_view("BkToCstmrDbtCdtNtfctn") {
-            .Some(n) => n
-            .None => fail Error.UnsupportedMessage
-        }
-    }
-    let msg_id: str = body.require_text(["GrpHdr", "MsgId"])?
-    let creation_time: str = body.require_text(["GrpHdr", "CreDtTm"])?
-    let stmt: view XmlElement = match body.child_view("Stmt") {
-        .Some(s) => s
-        .None => match body.child_view("Ntfctn") {
-            .Some(n) => n
-            .None => fail Error.MissingElement
-        }
-    }
-    let stmt_id: str = stmt.require_text(["Id"])?
-    let acct_el: view XmlElement = match stmt.child_view("Acct") {
-        .Some(a) => a
-        .None => fail Error.MissingElement
-    }
-    let account_id: str = extract_account_id(acct_el)?
-    let currency: str = acct_el.require_text(["Ccy"])?
-    let _ = currency_scale(currency)?
+// ============================================================
+// 3 & 4. camt.053.001.08 (Statement) & camt.054.001.08 (Notification)
+// ============================================================
 
+priv fn parse_camt_entries(
+    container: view XmlElement,
+    ns: str,
+    acct_ccy: str,
+) -> Vec<StatementEntry> fails { Error } {
     let entries: Vec<StatementEntry> = []
-    for i in 0..stmt.children.len() {
-        let child: view XmlElement = stmt.children.get_view(i) ?? continue
-        if local_name(child.name) != "Ntry" {
-            continue
+    let ntry_idxs: Vec<u64> = container.children_matching(ns, "Ntry")?
+    for idx in ntry_idxs {
+        let child: view XmlElement = container.children.get_view(idx) ?? continue
+        let amt_el: view XmlElement = child.require_child_unique(ns, "Amt")?
+        let amount: Money = parse_money_element(amt_el, false)?
+        if !acct_ccy.is_empty() && amount.currency() != acct_ccy {
+            fail Error.CurrencyScaleMismatch
         }
-        let amt_el: view XmlElement = match child.child_view("Amt") {
-            .Some(a) => a
-            .None => fail Error.MissingElement
+        let direction: CreditDebit = CreditDebit.parse(child.require_text(ns, ["CdtDbtInd"])?)?
+        let reversal: bool = match child.optional_text(ns, ["RvslInd"])? {
+            .Some(v) => parse_xml_bool(v)?
+            .None => false
         }
-        let amount: Money = parse_money_element(amt_el)?
-        let direction: CreditDebit = CreditDebit.parse(child.require_text(["CdtDbtInd"])?)?
-        let booking_date: str = child.require_text(["BookgDt", "Dt"])?
-        let end_to_end_id: str = child.optional_text(["NtryDtls", "TxDtls", "Refs", "EndToEndId"])
-        let reference: str = child.optional_text(["AcctSvcrRef"])
+        let status: EntryStatus = EntryStatus.parse(child.require_text(ns, ["Sts", "Cd"])?)?
+        let booking_date: str = match child.child_unique(ns, "BookgDt")? {
+            .Some(bd) => parse_date_or_datetime(bd, ns)?
+            .None => ""
+        }
+        let reference: str = match child.optional_text(ns, ["AcctSvcrRef"])? {
+            .Some(r) => {
+                validate_iso_text(r, 1, 35)?
+                r
+            }
+            .None => ""
+        }
+        let domn: view XmlElement = child.require_child_unique(ns, "BkTxCd")?
+            .require_child_unique(ns, "Domn")?
+        let domain: str = domn.require_text(ns, ["Cd"])?
+        validate_external_code(domain, 4)?
+        let fmly: view XmlElement = domn.require_child_unique(ns, "Fmly")?
+        let family: str = fmly.require_text(ns, ["Cd"])?
+        validate_external_code(family, 4)?
+        let sub_family: str = fmly.require_text(ns, ["SubFmlyCd"])?
+        validate_external_code(sub_family, 4)?
+
+        let tx_details: Vec<EntryTxDetail> = []
+        let nd_idxs: Vec<u64> = child.children_matching(ns, "NtryDtls")?
+        for nd_idx in nd_idxs {
+            let nd: view XmlElement = child.children.get_view(nd_idx) ?? continue
+            let td_idxs: Vec<u64> = nd.children_matching(ns, "TxDtls")?
+            for td_idx in td_idxs {
+                let td: view XmlElement = nd.children.get_view(td_idx) ?? continue
+                let e2e: str = match td.optional_text(ns, ["Refs", "EndToEndId"])? {
+                    .Some(v) => {
+                        validate_iso_text(v, 1, 35)?
+                        v
+                    }
+                    .None => ""
+                }
+                let tid: str = match td.optional_text(ns, ["Refs", "TxId"])? {
+                    .Some(v) => {
+                        validate_iso_text(v, 1, 35)?
+                        v
+                    }
+                    .None => ""
+                }
+                let uetr: str = match td.optional_text(ns, ["Refs", "UETR"])? {
+                    .Some(v) => {
+                        validate_uetr(v)?
+                        v
+                    }
+                    .None => ""
+                }
+                let td_amt: Option<Money> = match td.child_unique(ns, "Amt")? {
+                    .Some(ae) => .Some(parse_money_element(ae, false)?)
+                    .None => .None
+                }
+                tx_details.push(EntryTxDetail {
+                    end_to_end_id: e2e,
+                    tx_id: tid,
+                    uetr,
+                    amount: td_amt,
+                })
+            }
+        }
         entries.push(StatementEntry {
             amount,
             direction,
+            reversal,
+            status,
             booking_date,
-            end_to_end_id,
             reference,
+            bank_tx_code: BankTxCode { domain, family, sub_family },
+            tx_details,
         })
     }
-    Camt053 { msg_id, creation_time, stmt_id, account_id, currency, entries }
+    entries
 }
 
-/// Serializes a `Camt053` statement into ISO 20022 XML.
+priv fn push_camt_entries_xml(
+    mut out: std.bytes.Bytes,
+    entries: Vec<StatementEntry>,
+    acct_ccy: str,
+) fails { Error } {
+    for e in entries {
+        e.amount.validate()?
+        if !acct_ccy.is_empty() && e.amount.currency() != acct_ccy {
+            fail Error.CurrencyScaleMismatch
+        }
+        validate_external_code(e.bank_tx_code.domain, 4)?
+        validate_external_code(e.bank_tx_code.family, 4)?
+        validate_external_code(e.bank_tx_code.sub_family, 4)?
+
+        out.push_str("<Ntry>")
+        push_money_tag(mut out, "Amt", e.amount, false)?
+        push_tag(mut out, "CdtDbtInd", e.direction.as_code())?
+        if e.reversal {
+            push_tag(mut out, "RvslInd", "true")?
+        }
+        out.push_str("<Sts>")
+        push_tag(mut out, "Cd", e.status.as_code())?
+        out.push_str("</Sts>")
+        if !e.booking_date.is_empty() {
+            push_date_choice_tag(mut out, "BookgDt", e.booking_date)?
+        }
+        if !e.reference.is_empty() {
+            validate_iso_text(e.reference, 1, 35)?
+            push_tag(mut out, "AcctSvcrRef", e.reference)?
+        }
+        out.push_str("<BkTxCd><Domn>")
+        push_tag(mut out, "Cd", e.bank_tx_code.domain)?
+        out.push_str("<Fmly>")
+        push_tag(mut out, "Cd", e.bank_tx_code.family)?
+        push_tag(mut out, "SubFmlyCd", e.bank_tx_code.sub_family)?
+        out.push_str("</Fmly></Domn></BkTxCd>")
+
+        if !e.tx_details.is_empty() {
+            out.push_str("<NtryDtls>")
+            for td in e.tx_details {
+                out.push_str("<TxDtls>")
+                if !td.end_to_end_id.is_empty() || !td.tx_id.is_empty() || !td.uetr.is_empty() {
+                    out.push_str("<Refs>")
+                    if !td.end_to_end_id.is_empty() {
+                        validate_iso_text(td.end_to_end_id, 1, 35)?
+                        push_tag(mut out, "EndToEndId", td.end_to_end_id)?
+                    }
+                    if !td.tx_id.is_empty() {
+                        validate_iso_text(td.tx_id, 1, 35)?
+                        push_tag(mut out, "TxId", td.tx_id)?
+                    }
+                    if !td.uetr.is_empty() {
+                        validate_uetr(td.uetr)?
+                        push_tag(mut out, "UETR", td.uetr)?
+                    }
+                    out.push_str("</Refs>")
+                }
+                if td.amount is .Some(am) {
+                    push_money_tag(mut out, "Amt", am, false)?
+                }
+                out.push_str("</TxDtls>")
+            }
+            out.push_str("</NtryDtls>")
+        }
+        out.push_str("</Ntry>")
+    }
+}
+
+/// Parses an ISO 20022 `camt.053.001.08` Bank-to-Customer Statement.
+/// Preserves all `<Stmt>` records, mandatory `<Bal>`, `<Sts>`, `<RvslInd>`, `<BkTxCd>`, and all `<TxDtls>`.
+pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
+    let doc: XmlElement = parse_xml(xml_str)?
+    let body: view XmlElement = require_document_root(doc, NS_CAMT_053, "BkToCstmrStmt")?
+    let grp: view XmlElement = body.require_child_unique(NS_CAMT_053, "GrpHdr")?
+    let msg_id: str = grp.require_text(NS_CAMT_053, ["MsgId"])?
+    validate_iso_text(msg_id, 1, 35)?
+    let creation_time: str = grp.require_text(NS_CAMT_053, ["CreDtTm"])?
+    validate_iso_datetime(creation_time)?
+
+    let stmt_idxs: Vec<u64> = body.children_matching(NS_CAMT_053, "Stmt")?
+    if stmt_idxs.is_empty() {
+        fail Error.MissingElement
+    }
+    let statements: Vec<AccountStatement> = []
+    for sidx in stmt_idxs {
+        let stmt: view XmlElement = body.children.get_view(sidx) ?? continue
+        let stmt_id: str = stmt.require_text(NS_CAMT_053, ["Id"])?
+        validate_iso_text(stmt_id, 1, 35)?
+        let acct_el: view XmlElement = stmt.require_child_unique(NS_CAMT_053, "Acct")?
+        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_053)?
+        let currency: str = match acct_el.optional_text(NS_CAMT_053, ["Ccy"])? {
+            .Some(c) => {
+                let _ = currency_scale(c)?
+                c
+            }
+            .None => ""
+        }
+
+        let bal_idxs: Vec<u64> = stmt.children_matching(NS_CAMT_053, "Bal")?
+        if bal_idxs.is_empty() {
+            fail Error.MissingElement
+        }
+        let balances: Vec<StatementBalance> = []
+        for bidx in bal_idxs {
+            let bal: view XmlElement = stmt.children.get_view(bidx) ?? continue
+            let code: str = bal.require_text(NS_CAMT_053, ["Tp", "CdOrPrtry", "Cd"])?
+            validate_external_code(code, 4)?
+            let bamt_el: view XmlElement = bal.require_child_unique(NS_CAMT_053, "Amt")?
+            let bamt: Money = parse_money_element(bamt_el, false)?
+            if !currency.is_empty() && bamt.currency() != currency {
+                fail Error.CurrencyScaleMismatch
+            }
+            let bdir: CreditDebit = CreditDebit.parse(bal.require_text(NS_CAMT_053, ["CdtDbtInd"])?)?
+            let bdt_el: view XmlElement = bal.require_child_unique(NS_CAMT_053, "Dt")?
+            let bdate: str = parse_date_or_datetime(bdt_el, NS_CAMT_053)?
+            balances.push(StatementBalance { code, amount: bamt, direction: bdir, date: bdate })
+        }
+
+        let entries: Vec<StatementEntry> = parse_camt_entries(stmt, NS_CAMT_053, currency)?
+        statements.push(AccountStatement { stmt_id, account_id, currency, balances, entries })
+    }
+    Camt053 { msg_id, creation_time, statements }
+}
+
+/// Serializes a `Camt053` statement into XSD-compliant `camt.053.001.08` XML.
 pub fn serialize_camt053(msg: Camt053) -> str fails { Error } {
-    let _ = currency_scale(msg.currency)?
+    validate_iso_text(msg.msg_id, 1, 35)?
+    validate_iso_datetime(msg.creation_time)?
+    if msg.statements.is_empty() {
+        fail Error.MissingElement
+    }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     out.push_str("<Document xmlns=\"")
     out.push_str(NS_CAMT_053)
     out.push_str("\"><BkToCstmrStmt><GrpHdr>")
-    push_tag(mut out, "MsgId", msg.msg_id)
-    push_tag(mut out, "CreDtTm", msg.creation_time)
-    out.push_str("</GrpHdr><Stmt>")
-    push_tag(mut out, "Id", msg.stmt_id)
-    out.push_str("<Acct><Id>")
-    if (try validate_iban(msg.account_id)).is_ok() {
-        push_tag(mut out, "IBAN", msg.account_id)
-    } else {
-        out.push_str("<Othr>")
-        push_tag(mut out, "Id", msg.account_id)
-        out.push_str("</Othr>")
-    }
-    out.push_str("</Id>")
-    push_tag(mut out, "Ccy", msg.currency)
-    out.push_str("</Acct>")
-    for e in msg.entries {
-        out.push_str("<Ntry><Amt Ccy=\"")
-        push_xml_escaped(mut out, e.amount.currency)
-        out.push_str("\">")
-        out.push_str(e.amount.format_amount())
-        out.push_str("</Amt>")
-        push_tag(mut out, "CdtDbtInd", e.direction.as_code())
-        out.push_str("<BookgDt>")
-        push_tag(mut out, "Dt", e.booking_date)
-        out.push_str("</BookgDt>")
-        if !e.reference.is_empty() { push_tag(mut out, "AcctSvcrRef", e.reference) }
-        if !e.end_to_end_id.is_empty() {
-            out.push_str("<NtryDtls><TxDtls><Refs>")
-            push_tag(mut out, "EndToEndId", e.end_to_end_id)
-            out.push_str("</Refs></TxDtls></NtryDtls>")
+    push_tag(mut out, "MsgId", msg.msg_id)?
+    push_tag(mut out, "CreDtTm", msg.creation_time)?
+    out.push_str("</GrpHdr>")
+
+    for stmt in msg.statements {
+        validate_iso_text(stmt.stmt_id, 1, 35)?
+        stmt.account_id.validate()?
+        if !stmt.currency.is_empty() {
+            let _ = currency_scale(stmt.currency)?
         }
-        out.push_str("</Ntry>")
+        if stmt.balances.is_empty() {
+            fail Error.MissingElement
+        }
+        out.push_str("<Stmt>")
+        push_tag(mut out, "Id", stmt.stmt_id)?
+        out.push_str("<Acct><Id>")
+        match stmt.account_id {
+            .Iban(v) => push_tag(mut out, "IBAN", v)?
+            .Other(v) => {
+                out.push_str("<Othr>")
+                push_tag(mut out, "Id", v)?
+                out.push_str("</Othr>")
+            }
+        }
+        out.push_str("</Id>")
+        if !stmt.currency.is_empty() {
+            push_tag(mut out, "Ccy", stmt.currency)?
+        }
+        out.push_str("</Acct>")
+
+        for bal in stmt.balances {
+            validate_external_code(bal.code, 4)?
+            bal.amount.validate()?
+            if !stmt.currency.is_empty() && bal.amount.currency() != stmt.currency {
+                fail Error.CurrencyScaleMismatch
+            }
+            out.push_str("<Bal><Tp><CdOrPrtry>")
+            push_tag(mut out, "Cd", bal.code)?
+            out.push_str("</CdOrPrtry></Tp>")
+            push_money_tag(mut out, "Amt", bal.amount, false)?
+            push_tag(mut out, "CdtDbtInd", bal.direction.as_code())?
+            push_date_choice_tag(mut out, "Dt", bal.date)?
+            out.push_str("</Bal>")
+        }
+
+        push_camt_entries_xml(mut out, stmt.entries, stmt.currency)?
+        out.push_str("</Stmt>")
     }
-    out.push_str("</Stmt></BkToCstmrStmt></Document>")
+
+    out.push_str("</BkToCstmrStmt></Document>")
     out.to_str() catch { _ => fail Error.InvalidXml }
 }
 
-/// Parses an ISO 20022 `pain.001` Customer Credit Transfer Initiation.
-pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
+/// Parses an ISO 20022 `camt.054.001.08` Bank-to-Customer Debit/Credit Notification,
+/// preserving its notification message type and namespace distinctly from `camt.053`.
+pub fn parse_camt054(xml_str: str) -> Camt054 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
-    let body: view XmlElement = match doc.child_view("CstmrCdtTrfInitn") {
-        .Some(b) => b
-        .None => fail Error.UnsupportedMessage
-    }
-    let msg_id: str = body.require_text(["GrpHdr", "MsgId"])?
-    let creation_time: str = body.require_text(["GrpHdr", "CreDtTm"])?
-    let initiating_party: str = body.require_text(["GrpHdr", "InitgPty", "Nm"])?
-    let pmt: view XmlElement = match body.child_view("PmtInf") {
-        .Some(p) => p
-        .None => fail Error.MissingElement
-    }
-    let payment_info_id: str = pmt.require_text(["PmtInfId"])?
-    let requested_execution_date: str = pmt.require_text(["ReqdExctnDt", "Dt"])?
-    let debtor_name: str = pmt.require_text(["Dbtr", "Nm"])?
-    let dbtr_acct: view XmlElement = match pmt.child_view("DbtrAcct") {
-        .Some(a) => a
-        .None => fail Error.MissingElement
-    }
-    let debtor_account: str = extract_account_id(dbtr_acct)?
-    let debtor_bic: str = pmt.require_text(["DbtrAgt", "FinInstnId", "BICFI"])?
-    validate_bic(debtor_bic)?
+    let body: view XmlElement = require_document_root(doc, NS_CAMT_054, "BkToCstmrDbtCdtNtfctn")?
+    let grp: view XmlElement = body.require_child_unique(NS_CAMT_054, "GrpHdr")?
+    let msg_id: str = grp.require_text(NS_CAMT_054, ["MsgId"])?
+    validate_iso_text(msg_id, 1, 35)?
+    let creation_time: str = grp.require_text(NS_CAMT_054, ["CreDtTm"])?
+    validate_iso_datetime(creation_time)?
 
-    let transfers: Vec<InitiationTransfer> = []
-    for i in 0..pmt.children.len() {
-        let child: view XmlElement = pmt.children.get_view(i) ?? continue
-        if local_name(child.name) != "CdtTrfTxInf" {
-            continue
-        }
-        let end_to_end_id: str = child.require_text(["PmtId", "EndToEndId"])?
-        let amt_el: view XmlElement = match child.find_path(["Amt", "InstdAmt"]) {
-            .Some(a) => a
-            .None => fail Error.MissingElement
-        }
-        let amount: Money = parse_money_element(amt_el)?
-        let creditor_name: str = child.require_text(["Cdtr", "Nm"])?
-        let cdtr_acct: view XmlElement = match child.child_view("CdtrAcct") {
-            .Some(a) => a
-            .None => fail Error.MissingElement
-        }
-        let creditor_account: str = extract_account_id(cdtr_acct)?
-        let creditor_bic: str = child.optional_text(["CdtrAgt", "FinInstnId", "BICFI"])
-        if !creditor_bic.is_empty() {
-            validate_bic(creditor_bic)?
-        }
-        let remittance_info: str = child.optional_text(["RmtInf", "Ustrd"])
-        transfers.push(InitiationTransfer {
-            end_to_end_id,
-            amount,
-            creditor_name,
-            creditor_account,
-            creditor_bic,
-            remittance_info,
-        })
-    }
-    if transfers.is_empty() {
+    let n_idxs: Vec<u64> = body.children_matching(NS_CAMT_054, "Ntfctn")?
+    if n_idxs.is_empty() {
         fail Error.MissingElement
     }
-    Pain001 {
-        msg_id,
-        creation_time,
-        initiating_party,
-        payment_info_id,
-        requested_execution_date,
-        debtor_name,
-        debtor_account,
-        debtor_bic,
-        transfers,
+    let notifications: Vec<AccountNotification> = []
+    for nidx in n_idxs {
+        let ntf: view XmlElement = body.children.get_view(nidx) ?? continue
+        let ntfctn_id: str = ntf.require_text(NS_CAMT_054, ["Id"])?
+        validate_iso_text(ntfctn_id, 1, 35)?
+        let acct_el: view XmlElement = ntf.require_child_unique(NS_CAMT_054, "Acct")?
+        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_054)?
+        let currency: str = match acct_el.optional_text(NS_CAMT_054, ["Ccy"])? {
+            .Some(c) => {
+                let _ = currency_scale(c)?
+                c
+            }
+            .None => ""
+        }
+        let entries: Vec<StatementEntry> = parse_camt_entries(ntf, NS_CAMT_054, currency)?
+        notifications.push(AccountNotification { ntfctn_id, account_id, currency, entries })
     }
+    Camt054 { msg_id, creation_time, notifications }
 }
 
-/// Serializes a `Pain001` initiation batch into ISO 20022 XML.
+/// Serializes a `Camt054` notification into XSD-compliant `camt.054.001.08` XML.
+pub fn serialize_camt054(msg: Camt054) -> str fails { Error } {
+    validate_iso_text(msg.msg_id, 1, 35)?
+    validate_iso_datetime(msg.creation_time)?
+    if msg.notifications.is_empty() {
+        fail Error.MissingElement
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    out.push_str("<Document xmlns=\"")
+    out.push_str(NS_CAMT_054)
+    out.push_str("\"><BkToCstmrDbtCdtNtfctn><GrpHdr>")
+    push_tag(mut out, "MsgId", msg.msg_id)?
+    push_tag(mut out, "CreDtTm", msg.creation_time)?
+    out.push_str("</GrpHdr>")
+
+    for ntf in msg.notifications {
+        validate_iso_text(ntf.ntfctn_id, 1, 35)?
+        ntf.account_id.validate()?
+        if !ntf.currency.is_empty() {
+            let _ = currency_scale(ntf.currency)?
+        }
+        out.push_str("<Ntfctn>")
+        push_tag(mut out, "Id", ntf.ntfctn_id)?
+        out.push_str("<Acct><Id>")
+        match ntf.account_id {
+            .Iban(v) => push_tag(mut out, "IBAN", v)?
+            .Other(v) => {
+                out.push_str("<Othr>")
+                push_tag(mut out, "Id", v)?
+                out.push_str("</Othr>")
+            }
+        }
+        out.push_str("</Id>")
+        if !ntf.currency.is_empty() {
+            push_tag(mut out, "Ccy", ntf.currency)?
+        }
+        out.push_str("</Acct>")
+        push_camt_entries_xml(mut out, ntf.entries, ntf.currency)?
+        out.push_str("</Ntfctn>")
+    }
+
+    out.push_str("</BkToCstmrDbtCdtNtfctn></Document>")
+    out.to_str() catch { _ => fail Error.InvalidXml }
+}
+
+// ============================================================
+// 5. pain.001.001.09 — Customer Credit Transfer Initiation
+// ============================================================
+
+/// Parses an ISO 20022 `pain.001.001.09` Customer Credit Transfer Initiation.
+/// Preserves all `PmtInf` groups, verifies group and per-instruction `NbOfTxs` and optional
+/// `CtrlSum`, preserves `PmtMtd`, and validates all accounts, agents, dates, and amounts.
+pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
+    let doc: XmlElement = parse_xml(xml_str)?
+    let body: view XmlElement = require_document_root(doc, NS_PAIN_001, "CstmrCdtTrfInitn")?
+    let grp: view XmlElement = body.require_child_unique(NS_PAIN_001, "GrpHdr")?
+    let msg_id: str = grp.require_text(NS_PAIN_001, ["MsgId"])?
+    validate_iso_text(msg_id, 1, 35)?
+    let creation_time: str = grp.require_text(NS_PAIN_001, ["CreDtTm"])?
+    validate_iso_datetime(creation_time)?
+    let grp_nb_of_txs: u64 = parse_nb_of_txs(grp.require_text(NS_PAIN_001, ["NbOfTxs"])?)?
+    let grp_ctrl_sum: Option<str> = grp.optional_text(NS_PAIN_001, ["CtrlSum"])?
+    let initiating_party: str = grp.require_text(NS_PAIN_001, ["InitgPty", "Nm"])?
+    validate_iso_text(initiating_party, 1, 140)?
+
+    let pmt_idxs: Vec<u64> = body.children_matching(NS_PAIN_001, "PmtInf")?
+    if pmt_idxs.is_empty() {
+        fail Error.MissingElement
+    }
+
+    let payment_infos: Vec<PaymentInstruction> = []
+    let all_amounts: Vec<Money> = []
+    let total_tx_count: u64 = 0
+
+    for pidx in pmt_idxs {
+        let pmt: view XmlElement = body.children.get_view(pidx) ?? continue
+        let payment_info_id: str = pmt.require_text(NS_PAIN_001, ["PmtInfId"])?
+        validate_iso_text(payment_info_id, 1, 35)?
+        let payment_method: PaymentMethod = PaymentMethod.parse(
+            pmt.require_text(NS_PAIN_001, ["PmtMtd"])?
+        )?
+        let pmt_nb_opt: Option<str> = pmt.optional_text(NS_PAIN_001, ["NbOfTxs"])?
+        let pmt_ctrl_opt: Option<str> = pmt.optional_text(NS_PAIN_001, ["CtrlSum"])?
+        let req_dt_el: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "ReqdExctnDt")?
+        let requested_execution_date: str = parse_date_or_datetime(req_dt_el, NS_PAIN_001)?
+        let debtor_name: str = pmt.require_text(NS_PAIN_001, ["Dbtr", "Nm"])?
+        validate_iso_text(debtor_name, 1, 140)?
+        let dbtr_acct: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "DbtrAcct")?
+        let debtor_account: AccountId = extract_account_id(dbtr_acct, NS_PAIN_001)?
+        let dbtr_agt: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "DbtrAgt")?
+        let debtor_agent: AgentId = extract_agent_id(dbtr_agt, NS_PAIN_001)?
+
+        let tx_idxs: Vec<u64> = pmt.children_matching(NS_PAIN_001, "CdtTrfTxInf")?
+        if tx_idxs.is_empty() {
+            fail Error.MissingElement
+        }
+        if pmt_nb_opt is .Some(nbs) {
+            if parse_nb_of_txs(nbs)? != tx_idxs.len() {
+                fail Error.TransactionCountMismatch
+            }
+        }
+
+        let transfers: Vec<InitiationTransfer> = []
+        let pmt_amounts: Vec<Money> = []
+        for tidx in tx_idxs {
+            let child: view XmlElement = pmt.children.get_view(tidx) ?? continue
+            let end_to_end_id: str = child.require_text(NS_PAIN_001, ["PmtId", "EndToEndId"])?
+            validate_iso_text(end_to_end_id, 1, 35)?
+            let uetr: str = match child.optional_text(NS_PAIN_001, ["PmtId", "UETR"])? {
+                .Some(v) => {
+                    validate_uetr(v)?
+                    v
+                }
+                .None => ""
+            }
+            let amt_el: view XmlElement = child.require_child_unique(NS_PAIN_001, "Amt")?
+                .require_child_unique(NS_PAIN_001, "InstdAmt")?
+            let amount: Money = parse_money_element(amt_el, true)?
+            let creditor_agent: Option<AgentId> = match child.child_unique(NS_PAIN_001, "CdtrAgt")? {
+                .Some(ca) => .Some(extract_agent_id(ca, NS_PAIN_001)?)
+                .None => .None
+            }
+            let creditor_name: str = child.require_text(NS_PAIN_001, ["Cdtr", "Nm"])?
+            validate_iso_text(creditor_name, 1, 140)?
+            let cdtr_acct: view XmlElement = child.require_child_unique(NS_PAIN_001, "CdtrAcct")?
+            let creditor_account: AccountId = extract_account_id(cdtr_acct, NS_PAIN_001)?
+            let remittance_info: Vec<str> = extract_remittance_ustrd(child, NS_PAIN_001)?
+
+            pmt_amounts.push(amount.clone())
+            all_amounts.push(amount.clone())
+            transfers.push(InitiationTransfer {
+                end_to_end_id,
+                uetr,
+                amount,
+                creditor_agent,
+                creditor_name,
+                creditor_account,
+                remittance_info,
+            })
+        }
+        if pmt_ctrl_opt is .Some(cs) {
+            verify_ctrl_sum(cs, pmt_amounts)?
+        }
+        total_tx_count += transfers.len()
+        payment_infos.push(PaymentInstruction {
+            payment_info_id,
+            payment_method,
+            requested_execution_date,
+            debtor_name,
+            debtor_account,
+            debtor_agent,
+            transfers,
+        })
+    }
+
+    if total_tx_count != grp_nb_of_txs {
+        fail Error.TransactionCountMismatch
+    }
+    if grp_ctrl_sum is .Some(cs) {
+        verify_ctrl_sum(cs, all_amounts)?
+    }
+
+    Pain001 { msg_id, creation_time, initiating_party, payment_infos }
+}
+
+/// Serializes a `Pain001` initiation batch into XSD-compliant `pain.001.001.09` XML
+/// (computing `GrpHdr/NbOfTxs` across all `PmtInf` groups and preserving `PmtMtd`).
 pub fn serialize_pain001(msg: Pain001) -> str fails { Error } {
-    validate_bic(msg.debtor_bic)?
+    validate_iso_text(msg.msg_id, 1, 35)?
+    validate_iso_datetime(msg.creation_time)?
+    validate_iso_text(msg.initiating_party, 1, 140)?
+    if msg.payment_infos.is_empty() {
+        fail Error.MissingElement
+    }
+    let total_txs: u64 = 0
+    for pmt in msg.payment_infos {
+        if pmt.transfers.is_empty() {
+            fail Error.MissingElement
+        }
+        total_txs += pmt.transfers.len()
+    }
+
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     out.push_str("<Document xmlns=\"")
     out.push_str(NS_PAIN_001)
     out.push_str("\"><CstmrCdtTrfInitn><GrpHdr>")
-    push_tag(mut out, "MsgId", msg.msg_id)
-    push_tag(mut out, "CreDtTm", msg.creation_time)
+    push_tag(mut out, "MsgId", msg.msg_id)?
+    push_tag(mut out, "CreDtTm", msg.creation_time)?
+    push_tag(mut out, "NbOfTxs", u64_to_str(total_txs))?
     out.push_str("<InitgPty>")
-    push_tag(mut out, "Nm", msg.initiating_party)
-    out.push_str("</InitgPty></GrpHdr><PmtInf>")
-    push_tag(mut out, "PmtInfId", msg.payment_info_id)
-    push_tag(mut out, "PmtMtd", "TRF")
-    out.push_str("<ReqdExctnDt>")
-    push_tag(mut out, "Dt", msg.requested_execution_date)
-    out.push_str("</ReqdExctnDt><Dbtr>")
-    push_tag(mut out, "Nm", msg.debtor_name)
-    out.push_str("</Dbtr>")
-    push_account_xml(mut out, "DbtrAcct", msg.debtor_account)
-    out.push_str("<DbtrAgt><FinInstnId>")
-    push_tag(mut out, "BICFI", msg.debtor_bic)
-    out.push_str("</FinInstnId></DbtrAgt>")
-    for t in msg.transfers {
-        out.push_str("<CdtTrfTxInf><PmtId>")
-        push_tag(mut out, "EndToEndId", t.end_to_end_id)
-        out.push_str("</PmtId><Amt><InstdAmt Ccy=\"")
-        push_xml_escaped(mut out, t.amount.currency)
-        out.push_str("\">")
-        out.push_str(t.amount.format_amount())
-        out.push_str("</InstdAmt></Amt>")
-        if !t.creditor_bic.is_empty() {
-            validate_bic(t.creditor_bic)?
-            out.push_str("<CdtrAgt><FinInstnId>")
-            push_tag(mut out, "BICFI", t.creditor_bic)
-            out.push_str("</FinInstnId></CdtrAgt>")
+    push_tag(mut out, "Nm", msg.initiating_party)?
+    out.push_str("</InitgPty></GrpHdr>")
+
+    for pmt in msg.payment_infos {
+        validate_iso_text(pmt.payment_info_id, 1, 35)?
+        validate_iso_text(pmt.debtor_name, 1, 140)?
+        out.push_str("<PmtInf>")
+        push_tag(mut out, "PmtInfId", pmt.payment_info_id)?
+        push_tag(mut out, "PmtMtd", pmt.payment_method.as_code())?
+        push_tag(mut out, "NbOfTxs", u64_to_str(pmt.transfers.len()))?
+        push_date_choice_tag(mut out, "ReqdExctnDt", pmt.requested_execution_date)?
+        out.push_str("<Dbtr>")
+        push_tag(mut out, "Nm", pmt.debtor_name)?
+        out.push_str("</Dbtr>")
+        push_account_xml(mut out, "DbtrAcct", pmt.debtor_account)?
+        push_agent_xml(mut out, "DbtrAgt", pmt.debtor_agent)?
+
+        for t in pmt.transfers {
+            validate_iso_text(t.end_to_end_id, 1, 35)?
+            if !t.uetr.is_empty() { validate_uetr(t.uetr)? }
+            validate_iso_text(t.creditor_name, 1, 140)?
+            out.push_str("<CdtTrfTxInf><PmtId>")
+            push_tag(mut out, "EndToEndId", t.end_to_end_id)?
+            if !t.uetr.is_empty() { push_tag(mut out, "UETR", t.uetr)? }
+            out.push_str("</PmtId><Amt>")
+            push_money_tag(mut out, "InstdAmt", t.amount, true)?
+            out.push_str("</Amt>")
+            if t.creditor_agent is .Some(ca) {
+                push_agent_xml(mut out, "CdtrAgt", ca)?
+            }
+            out.push_str("<Cdtr>")
+            push_tag(mut out, "Nm", t.creditor_name)?
+            out.push_str("</Cdtr>")
+            push_account_xml(mut out, "CdtrAcct", t.creditor_account)?
+            push_remittance_xml(mut out, t.remittance_info)?
+            out.push_str("</CdtTrfTxInf>")
         }
-        out.push_str("<Cdtr>")
-        push_tag(mut out, "Nm", t.creditor_name)
-        out.push_str("</Cdtr>")
-        push_account_xml(mut out, "CdtrAcct", t.creditor_account)
-        if !t.remittance_info.is_empty() {
-            out.push_str("<RmtInf>")
-            push_tag(mut out, "Ustrd", t.remittance_info)
-            out.push_str("</RmtInf>")
-        }
-        out.push_str("</CdtTrfTxInf>")
+        out.push_str("</PmtInf>")
     }
-    out.push_str("</PmtInf></CstmrCdtTrfInitn></Document>")
+
+    out.push_str("</CstmrCdtTrfInitn></Document>")
     out.to_str() catch { _ => fail Error.InvalidXml }
 }
