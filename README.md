@@ -4,6 +4,17 @@
 
 **`blood-iso20022`** is a hardened, integer-exact, zero-capability (`caps: []`) ISO 20022 XML subset codec written in [Blood](https://github.com/anomalyco/blood).
 
+## Verification & Performance Scorecard
+
+| Axis | Verified Status (`Blood 0.0.26 #26b18274`, Apple M4 Max) |
+| :--- | :--- |
+| **Capability Isolation** | `caps: []` · zero production `needs {}` host services |
+| **Checks & Sanitizers** | `blood check --all-errors` · `0` lint · 15/15 VM & `-O3` · `--guard=underflow` · `--asan` *(note: `--ubsan` also passes, instruments C/ObjC only)* |
+| **Timed VM Fuzzing** | `blood test --fuzz 5s` — **0 failures** (6,348–11,337 cases / 673–674 edges observed across runs) |
+| **Mutation Testing** | [`blood-mutants`](https://github.com/jackrdye/blood-mutants) unfiltered: **70.01%** (1,074/1,534, **0 unviable**; **87.65%** on `xml+messages+types`, **57.06%** on static `ids.blood` tables) |
+| **Schema Validation** | **5/5** sampled message outputs validated offline against external ISO 20022 XSDs (`lxml.etree.XMLSchema`) |
+| **Native `-O3` Speed** | `parse_pacs008`: **7.49 µs** (vs. minimal Rust `-O3` 2.84 µs, Python C `expat` 19.91 µs — **2.66x faster than Python**) — see [bench/compare](bench/compare/README.md) |
+
 ## Supported Schemas, Guarantees & Subset Boundaries (`v0.1.0`)
 
 - **Zero host capabilities (`caps: []`):** Pure wire codec declaring `caps: []` and zero production `needs { ... }` host services.
