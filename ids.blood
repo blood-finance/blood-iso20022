@@ -1,0 +1,112 @@
+namespace blood_iso20022
+
+/// Validates an ISO 13616 IBAN using exact mod-97 checksum arithmetic (no whitespace allowed).
+pub fn validate_iban(iban: str) fails { Error } {
+    let b: [u8] = iban
+    if b.len() < 15 || b.len() > 34 {
+        fail Error.InvalidIban
+    }
+    // First 2 bytes: uppercase ASCII country code; next 2 bytes: check digits.
+    if !is_upper(b[0]) || !is_upper(b[1]) || !is_digit(b[2]) || !is_digit(b[3]) {
+        fail Error.InvalidIban
+    }
+    // Rearrange first 4 bytes to the end and compute mod 97 streaming.
+    let rem: u64 = 0
+    for idx in 0..b.len() {
+        let pos: u64 = if idx + 4 < b.len() { idx + 4 } else { idx + 4 - b.len() }
+        let ch: u8 = b[pos]
+        if is_digit(ch) {
+            rem = (rem * 10 + (ch - '0').to_u64()) % 97
+        } else if is_upper(ch) {
+            let val: u64 = (ch - 'A').to_u64() + 10
+            rem = (rem * 100 + val) % 97
+        } else {
+            fail Error.InvalidIban
+        }
+    }
+    if rem != 1 {
+        fail Error.InvalidIban
+    }
+}
+
+/// Validates an ISO 9362 BIC8 or BIC11 identifier.
+pub fn validate_bic(bic: str) fails { Error } {
+    let b: [u8] = bic
+    if b.len() != 8 && b.len() != 11 {
+        fail Error.InvalidBic
+    }
+    // 4-letter institution + 2-letter country + 2 alphanumeric location + optional 3 alphanumeric branch.
+    for i in 0..6 {
+        if !is_upper(b[i]) {
+            fail Error.InvalidBic
+        }
+    }
+    for i in 6..b.len() {
+        if !is_upper(b[i]) && !is_digit(b[i]) {
+            fail Error.InvalidBic
+        }
+    }
+}
+
+/// Validates a SWIFT / ISO 20022 UETR (lowercase RFC 4122 UUID v4: `8-4-4-4-12`).
+pub fn validate_uetr(uetr: str) fails { Error } {
+    let b: [u8] = uetr
+    if b.len() != 36 {
+        fail Error.InvalidUetr
+    }
+    for i in 0..36 {
+        let ch: u8 = b[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if ch != '-' {
+                fail Error.InvalidUetr
+            }
+        } else if i == 14 {
+            // UUID version 4
+            if ch != '4' {
+                fail Error.InvalidUetr
+            }
+        } else if i == 19 {
+            // RFC 4122 variant: 8, 9, a, or b
+            if ch != '8' && ch != '9' && ch != 'a' && ch != 'b' {
+                fail Error.InvalidUetr
+            }
+        } else {
+            if !is_lower_hex(ch) {
+                fail Error.InvalidUetr
+            }
+        }
+    }
+}
+
+/// Validates an Australian BSB (`NNN-NNN` or `NNNNNN`, 6 ASCII digits).
+pub fn validate_bsb(bsb: str) fails { Error } {
+    let b: [u8] = bsb
+    if b.len() == 6 {
+        for i in 0..6 {
+            if !is_digit(b[i]) { fail Error.InvalidBsb }
+        }
+        return
+    }
+    if b.len() == 7 && b[3] == '-' {
+        for i in 0..3 {
+            if !is_digit(b[i]) { fail Error.InvalidBsb }
+        }
+        for i in 4..7 {
+            if !is_digit(b[i]) { fail Error.InvalidBsb }
+        }
+        return
+    }
+    fail Error.InvalidBsb
+}
+
+priv fn is_upper(ch: u8) -> bool {
+    ch >= 'A' && ch <= 'Z'
+}
+
+priv fn is_digit(ch: u8) -> bool {
+    ch >= '0' && ch <= '9'
+}
+
+priv fn is_lower_hex(ch: u8) -> bool {
+    (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+}

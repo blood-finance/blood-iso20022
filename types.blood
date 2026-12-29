@@ -1,0 +1,138 @@
+namespace blood_iso20022
+
+/// Recoverable domain, money, identifier, and XML security errors.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidXml
+    XxeRejected
+    EntityExpansionRejected
+    MaxDepthExceeded
+    MissingElement
+    InvalidMoney
+    InvalidCurrency
+    CurrencyScaleMismatch
+    InvalidIban
+    InvalidBic
+    InvalidUetr
+    InvalidBsb
+    UnsupportedMessage
+    InvalidStatus
+    InvalidDirection
+}
+
+/// Exact integer monetary amount with ISO 4217 currency code and fixed decimal scale.
+/// Zero IEEE-754 floating-point values anywhere in the representation.
+@derive(Eq, Show)
+pub struct Money {
+    pub currency: str
+    pub minor_units: u64
+    pub scale: u8
+}
+
+/// Returns the official ISO 4217 minor-unit decimal scale for supported currency codes.
+/// Rejects malformed or unknown codes rather than guessing a scale.
+pub fn currency_scale(ccy: str) -> u8 fails { Error } {
+    if ccy.len() != 3 {
+        fail Error.InvalidCurrency
+    }
+    let b: [u8] = ccy
+    for i in 0..3 {
+        if b[i] < 'A' || b[i] > 'Z' {
+            fail Error.InvalidCurrency
+        }
+    }
+    if ccy == "JPY" || ccy == "KRW" || ccy == "VND" || ccy == "CLP" || ccy == "ISK" {
+        0u8
+    } else if ccy == "BHD" || ccy == "KWD" || ccy == "OMR" || ccy == "JOD" || ccy == "TND" || ccy == "IQD" {
+        3u8
+    } else if ccy == "AUD" || ccy == "USD" || ccy == "EUR" || ccy == "GBP" || ccy == "NZD"
+        || ccy == "CAD" || ccy == "CHF" || ccy == "SGD" || ccy == "HKD" || ccy == "SEK"
+        || ccy == "NOK" || ccy == "DKK" || ccy == "PLN" || ccy == "CZK" || ccy == "ZAR"
+        || ccy == "MXN" || ccy == "BRL" || ccy == "INR" || ccy == "CNY" || ccy == "AED"
+        || ccy == "SAR" || ccy == "THB" || ccy == "MYR" || ccy == "PHP" || ccy == "IDR"
+    {
+        2u8
+    } else {
+        fail Error.InvalidCurrency
+    }
+}
+
+/// Parses an ISO 20022 decimal amount string (e.g. `"125.50"`) into exact integer minor units
+/// validated against the currency's ISO 4217 scale. Rejects floats, negatives, and excess decimals.
+pub fn Money.parse(currency: str, text: str) -> Money fails { Error } {
+    let scale: u8 = currency_scale(currency)?
+    let b: [u8] = text
+    if b.len() == 0 {
+        fail Error.InvalidMoney
+    }
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let frac_digits: u8 = 0u8
+    let seen_dot: bool = false
+    let seen_whole: bool = false
+
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == '.' {
+            if seen_dot || !seen_whole {
+                fail Error.InvalidMoney
+            }
+            seen_dot = true
+        } else if ch >= '0' && ch <= '9' {
+            let d: u64 = (ch - '0').to_u64()
+            if !seen_dot {
+                seen_whole = true
+                let w10: u64 = whole.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+                whole = w10.checked_add(d) catch { _ => fail Error.InvalidMoney }
+            } else {
+                frac_digits += 1u8
+                if frac_digits > scale {
+                    fail Error.CurrencyScaleMismatch
+                }
+                let f10: u64 = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+                frac = f10.checked_add(d) catch { _ => fail Error.InvalidMoney }
+            }
+        } else {
+            fail Error.InvalidMoney
+        }
+    }
+    if !seen_whole || (seen_dot && frac_digits == 0u8) {
+        fail Error.InvalidMoney
+    }
+    // Pad trailing fractional zeros up to `scale` (e.g. "12.5" for USD -> 1250 minor units).
+    let rem_pad: u8 = scale - frac_digits
+    for _ in 0..rem_pad.to_u64() {
+        frac = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
+    }
+    let mult: u64 = pow10(scale)
+    let scaled_whole: u64 = whole.checked_mul(mult) catch { _ => fail Error.InvalidMoney }
+    let minor_units: u64 = scaled_whole.checked_add(frac) catch { _ => fail Error.InvalidMoney }
+    Money { currency: currency.clone(), minor_units, scale }
+}
+
+/// Formats `Money` into an exact ISO 20022 decimal string (`"125.50"`, `"1000"`, `"1.250"`).
+pub fn Money.format_amount(m: Money) -> str {
+    let mult: u64 = pow10(m.scale)
+    let whole: u64 = m.minor_units / mult
+    let rem: u64 = m.minor_units % mult
+    let out: str = ""
+    std.text.push_u64(mut out, whole)
+    if m.scale > 0u8 {
+        out.push(".")
+        let div: u64 = mult / 10
+        while div > 0 {
+            let digit: u64 = (rem / div) % 10
+            std.text.push_u64(mut out, digit)
+            div /= 10
+        }
+    }
+    out
+}
+
+priv fn pow10(scale: u8) -> u64 {
+    let p: u64 = 1
+    for _ in 0..scale.to_u64() {
+        p *= 10
+    }
+    p
+}

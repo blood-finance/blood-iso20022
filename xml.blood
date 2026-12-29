@@ -1,0 +1,435 @@
+namespace blood_iso20022
+
+/// Hard nesting limit to prevent XML DoS stack/tree exhaustion.
+pub const MAX_XML_DEPTH: u64 = 32
+
+/// Single XML attribute (`name="value"`).
+@derive(Eq, Show)
+pub struct XmlAttr {
+    pub name: str
+    pub value: str
+}
+
+/// Lightweight parsed XML element node (hardened against XXE and entity expansion).
+@derive(Eq, Show)
+pub struct XmlElement {
+    pub name: str
+    pub attrs: Vec<XmlAttr>
+    pub text: str
+    pub children: Vec<XmlElement>
+}
+
+/// Returns the local name after an optional XML namespace prefix (`ns:MsgId` -> `MsgId`).
+pub fn local_name(tag: str) -> view str {
+    let b: [u8] = tag
+    for i in 0..b.len() {
+        if b[i] == ':' {
+            return tag[(i + 1)..]
+        }
+    }
+    tag
+}
+
+/// Finds the first direct child element matching `want_local` (ignoring namespace prefix).
+pub fn XmlElement.child_view(el: XmlElement, want_local: str) -> Option<view XmlElement> {
+    for i in 0..el.children.len() {
+        if local_name(el.children[i].name) == want_local {
+            return el.children.get_view(i)
+        }
+    }
+    .None
+}
+
+/// Walks a slash-free path of local tag names (e.g. `["GrpHdr", "MsgId"]`) returning the leaf view.
+pub fn XmlElement.find_path(el: XmlElement, path: [str]) -> Option<view XmlElement> {
+    if path.len() == 0 {
+        return .None
+    }
+    let first: view XmlElement = match el.child_view(path[0]) {
+        .Some(c) => c
+        .None => return .None
+    }
+    if path.len() == 1 {
+        return .Some(first)
+    }
+    let cur: view XmlElement = first
+    for i in 1..path.len() {
+        let next: view XmlElement = match cur.child_view(path[i]) {
+            .Some(c) => c
+            .None => return .None
+        }
+        cur = next
+    }
+    .Some(cur)
+}
+
+/// Returns trimmed text at a required nested path, failing `Error.MissingElement` if absent or empty.
+pub fn XmlElement.require_text(el: XmlElement, path: [str]) -> str fails { Error } {
+    let node: view XmlElement = match el.find_path(path) {
+        .Some(n) => n
+        .None => fail Error.MissingElement
+    }
+    let t: str = node.text.trim()
+    if t.is_empty() {
+        fail Error.MissingElement
+    }
+    t
+}
+
+/// Returns trimmed text at an optional nested path.
+pub fn XmlElement.optional_text(el: XmlElement, path: [str]) -> str {
+    match el.find_path(path) {
+        .Some(n) => n.text.trim()
+        .None => ""
+    }
+}
+
+/// Looks up an attribute value by exact or local name.
+pub fn XmlElement.attr_value(el: XmlElement, attr_name: str) -> Option<str> {
+    for a in el.attrs {
+        if a.name == attr_name || local_name(a.name) == attr_name {
+            return .Some(a.value.clone())
+        }
+    }
+    .None
+}
+
+/// Parses an XML 1.0 document safely:
+/// - Hard-rejects `<!DOCTYPE`, `<!ENTITY`, `<!ELEMENT`, `<!ATTLIST` (XXE & billion-laughs defense)
+/// - Rejects unknown/custom `&entity;` references
+/// - Enforces `MAX_XML_DEPTH` nesting bound
+/// - Compiles strictly with `caps: []`
+pub fn parse_xml(input: str) -> XmlElement fails { Error } {
+    let b: [u8] = input
+    // Pre-scan security check for forbidden DTD/XXE declarations anywhere in the wire payload.
+    reject_dtd_constructs(b)?
+    let pos: u64 = 0
+    skip_ws_and_prolog(b, mut pos)?
+    let root: XmlElement = parse_element(b, mut pos, 0)?
+    skip_ws_and_comments(b, mut pos)?
+    if pos != b.len() {
+        fail Error.InvalidXml
+    }
+    root
+}
+
+/// Appends XML-escaped text (`&`, `<`, `>`, `"`, `'`) into `out`.
+pub fn push_xml_escaped(mut out: std.bytes.Bytes, text: str) {
+    let b: [u8] = text
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == '&' {
+            out.push_str("&amp;")
+        } else if ch == '<' {
+            out.push_str("&lt;")
+        } else if ch == '>' {
+            out.push_str("&gt;")
+        } else if ch == '"' {
+            out.push_str("&quot;")
+        } else if ch == '\'' {
+            out.push_str("&apos;")
+        } else {
+            out.push_byte(ch)
+        }
+    }
+}
+
+priv fn reject_dtd_constructs(b: [u8]) fails { Error } {
+    let i: u64 = 0
+    while i + 2 < b.len() {
+        if b[i] == '<' && b[i + 1] == '!' {
+            if starts_at_ci(b, i, b"<!DOCTYPE") {
+                fail Error.XxeRejected
+            }
+            if starts_at_ci(b, i, b"<!ENTITY") {
+                fail Error.EntityExpansionRejected
+            }
+            if starts_at_ci(b, i, b"<!ELEMENT") || starts_at_ci(b, i, b"<!ATTLIST") {
+                fail Error.XxeRejected
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn starts_at(b: [u8], pos: u64, pat: [u8]) -> bool {
+    if pos + pat.len() > b.len() {
+        return false
+    }
+    for i in 0..pat.len() {
+        if b[pos + i] != pat[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ascii_upper(ch: u8) -> u8 {
+    if ch >= 'a' && ch <= 'z' { ch - 32u8 } else { ch }
+}
+
+priv fn starts_at_ci(b: [u8], pos: u64, pat: [u8]) -> bool {
+    if pos + pat.len() > b.len() {
+        return false
+    }
+    for i in 0..pat.len() {
+        if ascii_upper(b[pos + i]) != ascii_upper(pat[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_ws(ch: u8) -> bool {
+    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+}
+
+priv fn skip_ws(b: [u8], mut pos: u64) {
+    while pos < b.len() && is_ws(b[pos]) {
+        pos += 1
+    }
+}
+
+priv fn skip_ws_and_comments(b: [u8], mut pos: u64) fails { Error } {
+    loop {
+        skip_ws(b, mut pos)
+        if starts_at(b, pos, b"<!--") {
+            pos += 4
+            let closed: bool = false
+            while pos + 2 < b.len() {
+                if starts_at(b, pos, b"-->") {
+                    pos += 3
+                    closed = true
+                    break
+                }
+                pos += 1
+            }
+            if !closed {
+                fail Error.InvalidXml
+            }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn skip_ws_and_prolog(b: [u8], mut pos: u64) fails { Error } {
+    // Optional UTF-8 BOM
+    if b.len() >= 3 && b[0] == 0xEFu8 && b[1] == 0xBBu8 && b[2] == 0xBFu8 {
+        pos = 3
+    }
+    loop {
+        skip_ws_and_comments(b, mut pos)?
+        if starts_at(b, pos, b"<?") {
+            pos += 2
+            let closed: bool = false
+            while pos + 1 < b.len() {
+                if b[pos] == '?' && b[pos + 1] == '>' {
+                    pos += 2
+                    closed = true
+                    break
+                }
+                pos += 1
+            }
+            if !closed {
+                fail Error.InvalidXml
+            }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn is_name_char(ch: u8) -> bool {
+    (ch >= 'a' && ch <= 'z')
+        || (ch >= 'A' && ch <= 'Z')
+        || (ch >= '0' && ch <= '9')
+        || ch == '_' || ch == '-' || ch == '.' || ch == ':'
+}
+
+priv fn read_name(b: [u8], mut pos: u64) -> str fails { Error } {
+    let start: u64 = pos
+    while pos < b.len() && is_name_char(b[pos]) {
+        pos += 1
+    }
+    if pos == start {
+        fail Error.InvalidXml
+    }
+    std.text.from_utf8_slice(b[start..pos]) catch { _ => fail Error.InvalidXml }
+}
+
+priv fn unescape_xml(raw: [u8]) -> str fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '&' {
+            let semi: u64 = i + 1
+            while semi < raw.len() && raw[semi] != ';' && semi - i <= 16 {
+                semi += 1
+            }
+            if semi >= raw.len() || raw[semi] != ';' {
+                fail Error.InvalidXml
+            }
+            let ent: [u8] = raw[(i + 1)..semi]
+            if ent.eq(b"amp") {
+                out.push_byte('&')
+            } else if ent.eq(b"lt") {
+                out.push_byte('<')
+            } else if ent.eq(b"gt") {
+                out.push_byte('>')
+            } else if ent.eq(b"quot") {
+                out.push_byte('"')
+            } else if ent.eq(b"apos") {
+                out.push_byte('\'')
+            } else if ent.len() >= 2 && ent[0] == '#' {
+                let code: u64 = parse_char_ref(ent)?
+                if code == 0 || code > 127 {
+                    fail Error.InvalidXml
+                }
+                out.push_byte(code.to_u8())
+            } else {
+                // Unknown custom entity -> hard reject (prevents entity expansion / XXE).
+                fail Error.EntityExpansionRejected
+            }
+            i = semi + 1
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    out.to_str() catch { _ => fail Error.InvalidXml }
+}
+
+priv fn parse_char_ref(ent: [u8]) -> u64 fails { Error } {
+    if ent.len() >= 3 && (ent[1] == 'x' || ent[1] == 'X') {
+        let v: u64 = 0
+        for i in 2..ent.len() {
+            let ch: u8 = ent[i]
+            let nib: u64 = if ch >= '0' && ch <= '9' {
+                (ch - '0').to_u64()
+            } else if ch >= 'a' && ch <= 'f' {
+                (ch - 'a').to_u64() + 10
+            } else if ch >= 'A' && ch <= 'F' {
+                (ch - 'A').to_u64() + 10
+            } else {
+                fail Error.InvalidXml
+            }
+            v = v * 16 + nib
+        }
+        v
+    } else {
+        let v: u64 = 0
+        for i in 1..ent.len() {
+            let ch: u8 = ent[i]
+            if ch < '0' || ch > '9' {
+                fail Error.InvalidXml
+            }
+            v = v * 10 + (ch - '0').to_u64()
+        }
+        v
+    }
+}
+
+priv fn parse_element(b: [u8], mut pos: u64, depth: u64) -> XmlElement fails { Error } {
+    if depth >= MAX_XML_DEPTH {
+        fail Error.MaxDepthExceeded
+    }
+    if pos >= b.len() || b[pos] != '<' {
+        fail Error.InvalidXml
+    }
+    pos += 1
+    let tag: str = read_name(b, mut pos)?
+    let attrs: Vec<XmlAttr> = []
+
+    loop {
+        skip_ws(b, mut pos)
+        if pos >= b.len() {
+            fail Error.InvalidXml
+        }
+        if b[pos] == '/' && pos + 1 < b.len() && b[pos + 1] == '>' {
+            pos += 2
+            return XmlElement { name: tag, attrs, text: "", children: [] }
+        }
+        if b[pos] == '>' {
+            pos += 1
+            break
+        }
+        let attr_name: str = read_name(b, mut pos)?
+        skip_ws(b, mut pos)
+        if pos >= b.len() || b[pos] != '=' {
+            fail Error.InvalidXml
+        }
+        pos += 1
+        skip_ws(b, mut pos)
+        if pos >= b.len() || (b[pos] != '"' && b[pos] != '\'') {
+            fail Error.InvalidXml
+        }
+        let quote: u8 = b[pos]
+        pos += 1
+        let val_start: u64 = pos
+        while pos < b.len() && b[pos] != quote {
+            pos += 1
+        }
+        if pos >= b.len() {
+            fail Error.InvalidXml
+        }
+        let val: str = unescape_xml(b[val_start..pos])?
+        pos += 1
+        attrs.push(XmlAttr { name: attr_name, value: val })
+    }
+
+    let text_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let children: Vec<XmlElement> = []
+
+    loop {
+        if pos >= b.len() {
+            fail Error.InvalidXml
+        }
+        if starts_at(b, pos, b"</") {
+            pos += 2
+            let close_tag: str = read_name(b, mut pos)?
+            skip_ws(b, mut pos)
+            if pos >= b.len() || b[pos] != '>' || close_tag != tag {
+                fail Error.InvalidXml
+            }
+            pos += 1
+            break
+        }
+        if starts_at(b, pos, b"<!--") {
+            skip_ws_and_comments(b, mut pos)?
+            continue
+        }
+        if starts_at(b, pos, b"<![CDATA[") {
+            pos += 9
+            let c_start: u64 = pos
+            let closed: bool = false
+            while pos + 2 < b.len() {
+                if starts_at(b, pos, b"]]>") {
+                    text_buf.push_bytes(b[c_start..pos])
+                    pos += 3
+                    closed = true
+                    break
+                }
+                pos += 1
+            }
+            if !closed {
+                fail Error.InvalidXml
+            }
+            continue
+        }
+        if b[pos] == '<' {
+            let child: XmlElement = parse_element(b, mut pos, depth + 1)?
+            children.push(move child)
+        } else {
+            let t_start: u64 = pos
+            while pos < b.len() && b[pos] != '<' {
+                pos += 1
+            }
+            let chunk: str = unescape_xml(b[t_start..pos])?
+            text_buf.push_str(chunk)
+        }
+    }
+
+    let text: str = text_buf.to_str() catch { _ => fail Error.InvalidXml }
+    XmlElement { name: tag, attrs, text, children }
+}

@@ -1,0 +1,174 @@
+namespace blood_iso20022
+
+test "integer-exact ISO 4217 money parsing rejects floats and scale mismatches" {
+    let aud: Money = Money.parse("AUD", "1250.75")?
+    assert aud.minor_units == 125_075
+    assert aud.scale == 2u8
+    assert aud.format_amount() == "1250.75"
+
+    let short_usd: Money = Money.parse("USD", "12.5")?
+    assert short_usd.minor_units == 1_250
+    assert short_usd.format_amount() == "12.50"
+
+    let jpy: Money = Money.parse("JPY", "5000")?
+    assert jpy.minor_units == 5_000
+    assert jpy.scale == 0u8
+    assert jpy.format_amount() == "5000"
+
+    let kwd: Money = Money.parse("KWD", "1.250")?
+    assert kwd.minor_units == 1_250
+    assert kwd.scale == 3u8
+    assert kwd.format_amount() == "1.250"
+
+    // Excess decimal precision rejected!
+    assert (try Money.parse("AUD", "12.345")) == .Err(Error.CurrencyScaleMismatch)
+    assert (try Money.parse("JPY", "10.5")) == .Err(Error.CurrencyScaleMismatch)
+    // Negative, empty, scientific notation, and unknown currencies rejected.
+    assert (try Money.parse("USD", "-10.00")) == .Err(Error.InvalidMoney)
+    assert (try Money.parse("USD", "1e5")) == .Err(Error.InvalidMoney)
+    assert (try Money.parse("XXX", "10.00")) == .Err(Error.InvalidCurrency)
+}
+
+test "IBAN mod-97, BIC, UETR, and Australian BSB validation" {
+    // Official IBAN test vectors (Germany DE89, UK GB29, France FR76).
+    validate_iban("DE89370400440532013000")?
+    validate_iban("GB29NWBK60161331926819")?
+    validate_iban("FR7630006000011234567890189")?
+    // Corrupted check digit fails mod-97.
+    assert (try validate_iban("DE88370400440532013000")) == .Err(Error.InvalidIban)
+
+    validate_bic("CTBAAU2S")?
+    validate_bic("CTBAAU2SXXX")?
+    assert (try validate_bic("BAD")) == .Err(Error.InvalidBic)
+
+    validate_uetr("97ed4827-7b6f-4491-a06f-b548d5a7512d")?
+    // Wrong UUID version (v1 instead of v4) rejected.
+    assert (try validate_uetr("97ed4827-7b6f-1491-a06f-b548d5a7512d")) == .Err(Error.InvalidUetr)
+
+    validate_bsb("062-000")?
+    validate_bsb("082001")?
+    assert (try validate_bsb("06-2000")) == .Err(Error.InvalidBsb)
+}
+
+test "hard XXE, entity-expansion bomb, and XML nesting DoS rejection" {
+    let xxe: str = """
+    <?xml version="1.0"?>
+    <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+    <Document><FIToFICstmrCdtTrf>&xxe;</FIToFICstmrCdtTrf></Document>
+    """
+    assert (try parse_xml(xxe)) == .Err(Error.XxeRejected)
+
+    let custom_entity: str = "<Document><Msg>&lol9;</Msg></Document>"
+    assert (try parse_xml(custom_entity)) == .Err(Error.EntityExpansionRejected)
+
+    // Deep nesting beyond MAX_XML_DEPTH (32) fails cleanly without stack overflow.
+    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..40 { deep.push_str("<a>") }
+    for _ in 0..40 { deep.push_str("</a>") }
+    let deep_xml: str = deep.to_str()?
+    assert (try parse_xml(deep_xml)) == .Err(Error.MaxDepthExceeded)
+}
+
+test "pacs.008 roundtrip across NPP (AUD) and SEPA Instant (EUR) fixtures + XML escaping" {
+    let sepa_xml: str = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+      <FIToFICstmrCdtTrf>
+        <GrpHdr>
+          <MsgId>SEPA-INST-2026-01</MsgId>
+          <CreDtTm>2026-12-30T03:15:00Z</CreDtTm>
+        </GrpHdr>
+        <CdtTrfTxInf>
+          <PmtId>
+            <EndToEndId>E2E-SEPA-42</EndToEndId>
+            <UETR>97ed4827-7b6f-4491-a06f-b548d5a7512d</UETR>
+          </PmtId>
+          <IntrBkSttlmAmt Ccy="EUR">499.95</IntrBkSttlmAmt>
+          <IntrBkSttlmDt>2026-12-30</IntrBkSttlmDt>
+          <Dbtr><Nm>Mueller &amp; Co</Nm></Dbtr>
+          <DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>
+          <DbtrAgt><FinInstnId><BICFI>COBADEFFXXX</BICFI></FinInstnId></DbtrAgt>
+          <Cdtr><Nm>Atelier &lt;Paris&gt;</Nm></Cdtr>
+          <CdtrAcct><Id><IBAN>FR7630006000011234567890189</IBAN></Id></CdtrAcct>
+          <CdtrAgt><FinInstnId><BICFI>BNPAFRPPXXX</BICFI></FinInstnId></CdtrAgt>
+          <RmtInf><Ustrd>Order #42 &amp; Express</Ustrd></RmtInf>
+        </CdtTrfTxInf>
+      </FIToFICstmrCdtTrf>
+    </Document>
+    """
+    let parsed: Pacs008 = parse_pacs008(sepa_xml)?
+    assert parsed.amount.currency == "EUR"
+    assert parsed.amount.minor_units == 49_995
+    assert parsed.debtor_name == "Mueller & Co"
+    assert parsed.creditor_name == "Atelier <Paris>"
+    validate_iban(parsed.debtor_account)?
+    validate_iban(parsed.creditor_account)?
+
+    let serialized: str = serialize_pacs008(parsed)?
+    let reparsed: Pacs008 = parse_pacs008(serialized)?
+    assert reparsed == parsed
+}
+
+test "pacs.002, camt.053, and pain.001 full parse and serialize roundtrips" {
+    let p002: Pacs002 = Pacs002 {
+        msg_id: "STS-001",
+        creation_time: "2026-12-30T03:20:00Z",
+        orig_msg_id: "NPP-20261230-0001",
+        orig_end_to_end_id: "E2E-INV-9981",
+        orig_uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
+        status: PaymentStatus.Rjct,
+        reason_code: "AC04",
+        additional_info: "Closed account number",
+    }
+    let p002_xml: str = serialize_pacs002(p002)?
+    assert parse_pacs002(p002_xml)? == p002
+
+    let stmt: Camt053 = Camt053 {
+        msg_id: "CAMT-20261230",
+        creation_time: "2026-12-30T04:00:00Z",
+        stmt_id: "STMT-001",
+        account_id: "DE89370400440532013000",
+        currency: "EUR",
+        entries: [
+            StatementEntry {
+                amount: Money.parse("EUR", "250.00")?,
+                direction: CreditDebit.Crdt,
+                booking_date: "2026-12-30",
+                end_to_end_id: "E2E-1",
+                reference: "REF-100",
+            },
+            StatementEntry {
+                amount: Money.parse("EUR", "19.99")?,
+                direction: CreditDebit.Dbit,
+                booking_date: "2026-12-30",
+                end_to_end_id: "E2E-2",
+                reference: "REF-101",
+            },
+        ],
+    }
+    let stmt_xml: str = serialize_camt053(stmt)?
+    assert parse_camt053(stmt_xml)? == stmt
+
+    let initn: Pain001 = Pain001 {
+        msg_id: "PAIN-2026-99",
+        creation_time: "2026-12-30T05:00:00Z",
+        initiating_party: "Treasury Ops",
+        payment_info_id: "PMT-BATCH-1",
+        requested_execution_date: "2026-12-30",
+        debtor_name: "Treasury Ops Pty Ltd",
+        debtor_account: "06200012345678",
+        debtor_bic: "CTBAAU2SXXX",
+        transfers: [
+            InitiationTransfer {
+                end_to_end_id: "PAY-001",
+                amount: Money.parse("AUD", "100.00")?,
+                creditor_name: "Supplier A",
+                creditor_account: "08200187654321",
+                creditor_bic: "NATAAU3303M",
+                remittance_info: "Dec invoice",
+            },
+        ],
+    }
+    let pain_xml: str = serialize_pain001(initn)?
+    assert parse_pain001(pain_xml)? == initn
+}

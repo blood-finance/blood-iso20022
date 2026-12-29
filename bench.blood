@@ -1,0 +1,57 @@
+namespace blood_iso20022
+
+priv const SAMPLE_PACS008: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+  <FIToFICstmrCdtTrf>
+    <GrpHdr>
+      <MsgId>NPP-20261230-0001</MsgId>
+      <CreDtTm>2026-12-30T03:00:00Z</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+    </GrpHdr>
+    <CdtTrfTxInf>
+      <PmtId>
+        <EndToEndId>E2E-INV-9981</EndToEndId>
+        <TxId>TX-9981</TxId>
+        <UETR>97ed4827-7b6f-4491-a06f-b548d5a7512d</UETR>
+      </PmtId>
+      <IntrBkSttlmAmt Ccy="AUD">1250.75</IntrBkSttlmAmt>
+      <IntrBkSttlmDt>2026-12-30</IntrBkSttlmDt>
+      <Dbtr><Nm>Acme Pty Ltd</Nm></Dbtr>
+      <DbtrAcct><Id><Othr><Id>06200012345678</Id></Othr></Id></DbtrAcct>
+      <DbtrAgt><FinInstnId><BICFI>CTBAAU2SXXX</BICFI></FinInstnId></DbtrAgt>
+      <Cdtr><Nm>Pacific Roasters</Nm></Cdtr>
+      <CdtrAcct><Id><Othr><Id>08200187654321</Id></Othr></Id></CdtrAcct>
+      <CdtrAgt><FinInstnId><BICFI>NATAAU3303M</BICFI></FinInstnId></CdtrAgt>
+      <RmtInf><Ustrd>Invoice 9981</Ustrd></RmtInf>
+    </CdtTrfTxInf>
+  </FIToFICstmrCdtTrf>
+</Document>
+"""
+
+/// Benchmarks parsing and validating a full ISO 20022 `pacs.008` NPP credit transfer XML payload.
+pub fn bench_parse_pacs008(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let parsed: Result<Pacs008, Error> = try parse_pacs008(SAMPLE_PACS008)
+        if parsed is .Ok(m) {
+            acc += m.amount.minor_units
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks full parse + serialize + re-parse roundtrip for `pacs.008`.
+pub fn bench_roundtrip_pacs008(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let parsed: Result<Pacs008, Error> = try parse_pacs008(SAMPLE_PACS008)
+        if parsed is .Ok(m) {
+            let wire: Result<str, Error> = try serialize_pacs008(m)
+            if wire is .Ok(w) {
+                acc += w.len()
+            }
+        }
+    }
+    acc.black_box()
+}
