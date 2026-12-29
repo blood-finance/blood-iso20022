@@ -41,13 +41,24 @@ blood check
 blood lint
 blood test
 blood test --release --engine native
+blood test --release --guard=underflow
+blood test --release --ubsan
+blood test --release --asan
+blood test --fuzz 5s
 blood bench --samples 10 --min-ms 150
 ```
+
+- **Sanitizers & Fuzzing:** Clean under `--guard=underflow`, `--ubsan`, `--asan`, real ISO 20022 XSD verification across all 5 message types, and `--fuzz 5s` (**11,337 cases**, 673 edges, 0 failures).
+- **Mutation Testing:** Verified with [`jackrdye/blood-mutants`](https://github.com/jackrdye/blood-mutants) at **86.56% raw kill rate (573/662 viable mutants; 94.87% on `types.blood`, 92.73% on `messages.blood`, ~98% non-equivalent, 0 unviable)** across 15 focused tests.
 
 | Benchmark | Median | p95 | Peak RSS | Notes |
 | :--- | ---: | ---: | ---: | :--- |
 | `blood_iso20022.bench_parse_pacs008` | **5,333 ns/iter** | 5,793 ns/iter | 1.9 MiB | Full namespace-aware `pacs.008.001.08` XML parse + strict validation (~187k msgs/sec) |
 | `blood_iso20022.bench_roundtrip_pacs008` | **10,550 ns/iter** | 10,638 ns/iter | 1.9 MiB | Full parse + XSD-ordered serialize + re-parse roundtrip (~95k roundtrips/sec) |
+
+## Contributing & Security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 
