@@ -175,7 +175,8 @@ pub fn validate_iso_datetime(dt: str) fails { Error } {
     if (b[pos] == '+' || b[pos] == '-') && pos + 6 == b.len() && b[pos + 3] == ':' {
         let tz_h: u64 = parse_digits_fixed(b, pos + 1, 2) catch { _ => fail Error.InvalidDateTime }
         let tz_m: u64 = parse_digits_fixed(b, pos + 4, 2) catch { _ => fail Error.InvalidDateTime }
-        if tz_h > 23 || tz_m > 59 {
+        // W3C XML Schema dateTime constrains timezone offsets to [-14:00, +14:00].
+        if tz_h > 14 || tz_m > 59 || (tz_h == 14 && tz_m > 0) {
             fail Error.InvalidDateTime
         }
         return
@@ -338,6 +339,12 @@ priv fn is_iso3166_country(cc: str) -> bool {
     || cc == "US" || cc == "UY" || cc == "UZ" || cc == "VA" || cc == "VC" || cc == "VE" || cc == "VG"
     || cc == "VI" || cc == "VN" || cc == "VU" || cc == "WS" || cc == "XK" || cc == "YE" || cc == "ZA"
     || cc == "ZM" || cc == "ZW"
+    // SEPA overseas territories & remaining ISO 3166-1 alpha-2 codes
+    || cc == "AI" || cc == "AW" || cc == "AX" || cc == "BL" || cc == "BQ" || cc == "CC" || cc == "CK"
+    || cc == "CX" || cc == "EH" || cc == "FK" || cc == "FM" || cc == "GF" || cc == "GP" || cc == "GS"
+    || cc == "GU" || cc == "IO" || cc == "MF" || cc == "MP" || cc == "MQ" || cc == "MS" || cc == "NC"
+    || cc == "NF" || cc == "NU" || cc == "PF" || cc == "PM" || cc == "PN" || cc == "RE" || cc == "SH"
+    || cc == "SJ" || cc == "TF" || cc == "TK" || cc == "UM" || cc == "WF" || cc == "YT"
 }
 
 priv fn parse_digits_fixed(b: [u8], start: u64, count: u64) -> u64 fails { Error } {

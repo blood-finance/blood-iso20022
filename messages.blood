@@ -189,6 +189,20 @@ pub fn PaymentStatus.as_code(st: PaymentStatus) -> str {
     }
 }
 
+pub fn PaymentStatus.is_valid_group_status(st: PaymentStatus) -> bool {
+    match st {
+        .Blck | .Acwp => false
+        _ => true
+    }
+}
+
+pub fn PaymentStatus.is_valid_tx_status(st: PaymentStatus) -> bool {
+    match st {
+        .Part => false
+        _ => true
+    }
+}
+
 /// Status reason code (`<Rsn><Cd>` external ISO code 1..=4 chars or `<Rsn><Prtry>` proprietary Max35Text).
 @derive(Eq, Show)
 pub enum ReasonKind {
@@ -229,6 +243,7 @@ pub struct Pacs002 {
     pub orig_msg_id: str
     pub orig_msg_name_id: str
     pub group_status: Option<PaymentStatus> = .None
+    pub group_reasons: Vec<StatusReason> = []
     pub transactions: Vec<TxStatusInfo>
 }
 
@@ -299,6 +314,7 @@ pub struct EntryTxDetail {
     pub tx_id: str = ""
     pub uetr: str = ""
     pub amount: Option<Money> = .None
+    pub direction: Option<CreditDebit> = .None
 }
 
 /// Single reconciliation `<Ntry>` inside a `camt.053` statement or `camt.054` notification.
@@ -395,14 +411,16 @@ priv fn require_document_root(
     if doc.ns_uri != expected_ns {
         fail Error.NamespaceMismatch
     }
-    if doc.children.len() != 1 {
+    if doc.children.len() != 1 || !doc.text.trim().is_empty() {
         fail Error.UnsupportedStructure
     }
     doc.require_child_unique(expected_ns, expected_body)?
 }
 
 priv fn extract_account_id(acct_el: view XmlElement, ns: str) -> AccountId fails { Error } {
+    acct_el.validate_container(ns, ["Id", "Ccy"])?
     let id_el: view XmlElement = acct_el.require_child_unique(ns, "Id")?
+    id_el.validate_container(ns, ["IBAN", "Othr"])?
     let iban_opt: Option<str> = id_el.optional_text(ns, ["IBAN"])?
     let othr_el: Option<view XmlElement> = id_el.child_unique(ns, "Othr")?
     if iban_opt is .Some(_) && othr_el is .Some(_) {
@@ -417,6 +435,7 @@ priv fn extract_account_id(acct_el: view XmlElement, ns: str) -> AccountId fails
     }
     match othr_el {
         .Some(o) => {
+            o.validate_container(ns, ["Id"])?
             let other: str = o.require_text(ns, ["Id"])?
             validate_iso_text(other, 1, 34)?
             AccountId.Other(other)
@@ -426,7 +445,9 @@ priv fn extract_account_id(acct_el: view XmlElement, ns: str) -> AccountId fails
 }
 
 priv fn extract_agent_id(agt_el: view XmlElement, ns: str) -> AgentId fails { Error } {
+    agt_el.validate_container(ns, ["FinInstnId"])?
     let fi: view XmlElement = agt_el.require_child_unique(ns, "FinInstnId")?
+    fi.validate_container(ns, ["BICFI", "ClrSysMmbId"])?
     let bic_opt: Option<str> = fi.optional_text(ns, ["BICFI"])?
     let clr_el: Option<view XmlElement> = fi.child_unique(ns, "ClrSysMmbId")?
     if bic_opt is .Some(_) && clr_el is .Some(_) {
@@ -441,6 +462,7 @@ priv fn extract_agent_id(agt_el: view XmlElement, ns: str) -> AgentId fails { Er
     }
     match clr_el {
         .Some(c) => {
+            c.validate_container(ns, ["MmbId"])?
             let mmb: str = c.require_text(ns, ["MmbId"])?
             validate_iso_text(mmb, 1, 35)?
             AgentId.ClrSysMmbId(mmb)
@@ -463,6 +485,7 @@ priv fn parse_money_element(el: view XmlElement, require_positive: bool) -> Mone
 }
 
 priv fn parse_date_or_datetime(el: view XmlElement, ns: str) -> str fails { Error } {
+    el.validate_container(ns, ["Dt", "DtTm"])?
     let dt_opt: Option<str> = el.optional_text(ns, ["Dt"])?
     let dttm_opt: Option<str> = el.optional_text(ns, ["DtTm"])?
     if dt_opt is .Some(_) && dttm_opt is .Some(_) {
@@ -498,10 +521,8 @@ priv fn extract_remittance_ustrd(tx: view XmlElement, ns: str) -> Vec<str> fails
         .Some(r) => r
         .None => return out
     }
-    // Reject structured remittance rather than silently dropping creditor references.
-    if rmt.child_unique(ns, "Strd")? is .Some(_) {
-        fail Error.UnsupportedStructure
-    }
+    // Reject structured remittance or any unmodelled child rather than silently dropping data.
+    rmt.validate_container(ns, ["Ustrd"])?
     let idxs: Vec<u64> = rmt.children_matching(ns, "Ustrd")?
     for idx in idxs {
         let u: view XmlElement = rmt.children.get_view(idx) ?? continue
@@ -665,7 +686,9 @@ priv fn u64_to_str(v: u64) -> str {
 pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
     let body: view XmlElement = require_document_root(doc, NS_PACS_008, "FIToFICstmrCdtTrf")?
+    body.validate_container(NS_PACS_008, ["GrpHdr", "CdtTrfTxInf"])?
     let grp: view XmlElement = body.require_child_unique(NS_PACS_008, "GrpHdr")?
+    grp.validate_container(NS_PACS_008, ["MsgId", "CreDtTm", "NbOfTxs", "CtrlSum", "IntrBkSttlmDt", "SttlmInf"])?
 
     let msg_id: str = grp.require_text(NS_PACS_008, ["MsgId"])?
     validate_iso_text(msg_id, 1, 35)?
@@ -677,8 +700,10 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
     if grp_sttlm_dt is .Some(d) {
         validate_iso_date(d)?
     }
+    let sttlm_inf: view XmlElement = grp.require_child_unique(NS_PACS_008, "SttlmInf")?
+    sttlm_inf.validate_container(NS_PACS_008, ["SttlmMtd"])?
     let settlement_method: SettlementMethod = SettlementMethod.parse(
-        grp.require_text(NS_PACS_008, ["SttlmInf", "SttlmMtd"])?
+        sttlm_inf.require_text(NS_PACS_008, ["SttlmMtd"])?
     )?
 
     let tx_idxs: Vec<u64> = body.children_matching(NS_PACS_008, "CdtTrfTxInf")?
@@ -693,16 +718,22 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
     let amounts: Vec<Money> = []
     for idx in tx_idxs {
         let tx: view XmlElement = body.children.get_view(idx) ?? continue
-        let end_to_end_id: str = tx.require_text(NS_PACS_008, ["PmtId", "EndToEndId"])?
+        tx.validate_container(
+            NS_PACS_008,
+            ["PmtId", "IntrBkSttlmAmt", "IntrBkSttlmDt", "ChrgBr", "Dbtr", "DbtrAcct", "DbtrAgt", "CdtrAgt", "Cdtr", "CdtrAcct", "RmtInf"],
+        )?
+        let pmt_id_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "PmtId")?
+        pmt_id_el.validate_container(NS_PACS_008, ["EndToEndId", "TxId", "UETR"])?
+        let end_to_end_id: str = pmt_id_el.require_text(NS_PACS_008, ["EndToEndId"])?
         validate_iso_text(end_to_end_id, 1, 35)?
-        let tx_id: str = match tx.optional_text(NS_PACS_008, ["PmtId", "TxId"])? {
+        let tx_id: str = match pmt_id_el.optional_text(NS_PACS_008, ["TxId"])? {
             .Some(v) => {
                 validate_iso_text(v, 1, 35)?
                 v
             }
             .None => ""
         }
-        let uetr: str = match tx.optional_text(NS_PACS_008, ["PmtId", "UETR"])? {
+        let uetr: str = match pmt_id_el.optional_text(NS_PACS_008, ["UETR"])? {
             .Some(v) => {
                 validate_uetr(v)?
                 v
@@ -725,7 +756,9 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
         let charge_bearer: ChargeBearer = ChargeBearer.parse(
             tx.require_text(NS_PACS_008, ["ChrgBr"])?
         )?
-        let debtor_name: str = tx.require_text(NS_PACS_008, ["Dbtr", "Nm"])?
+        let dbtr_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "Dbtr")?
+        dbtr_el.validate_container(NS_PACS_008, ["Nm"])?
+        let debtor_name: str = dbtr_el.require_text(NS_PACS_008, ["Nm"])?
         validate_iso_text(debtor_name, 1, 140)?
         let dbtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "DbtrAcct")?
         let debtor_account: AccountId = extract_account_id(dbtr_acct_el, NS_PACS_008)?
@@ -734,7 +767,9 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
 
         let cdtr_agt_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "CdtrAgt")?
         let creditor_agent: AgentId = extract_agent_id(cdtr_agt_el, NS_PACS_008)?
-        let creditor_name: str = tx.require_text(NS_PACS_008, ["Cdtr", "Nm"])?
+        let cdtr_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "Cdtr")?
+        cdtr_el.validate_container(NS_PACS_008, ["Nm"])?
+        let creditor_name: str = cdtr_el.require_text(NS_PACS_008, ["Nm"])?
         validate_iso_text(creditor_name, 1, 140)?
         let cdtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "CdtrAcct")?
         let creditor_account: AccountId = extract_account_id(cdtr_acct_el, NS_PACS_008)?
@@ -824,34 +859,115 @@ pub fn serialize_pacs008(msg: Pacs008) -> str fails { Error } {
 // 2. pacs.002.001.10 — Payment Status Report
 // ============================================================
 
+priv fn parse_status_reasons(parent: view XmlElement, ns: str) -> Vec<StatusReason> fails { Error } {
+    let rsn_idxs: Vec<u64> = parent.children_matching(ns, "StsRsnInf")?
+    let reasons: Vec<StatusReason> = []
+    for ridx in rsn_idxs {
+        let rinfo: view XmlElement = parent.children.get_view(ridx) ?? continue
+        rinfo.validate_container(ns, ["Rsn", "AddtlInf"])?
+        let reason: Option<ReasonKind> = match rinfo.child_unique(ns, "Rsn")? {
+            .Some(r) => {
+                r.validate_container(ns, ["Cd", "Prtry"])?
+                let cd_opt: Option<str> = r.optional_text(ns, ["Cd"])?
+                let pr_opt: Option<str> = r.optional_text(ns, ["Prtry"])?
+                if cd_opt is .Some(_) && pr_opt is .Some(_) {
+                    fail Error.UnsupportedStructure
+                }
+                match cd_opt {
+                    .Some(cd) => {
+                        validate_external_code(cd, 4)?
+                        .Some(ReasonKind.Code(cd))
+                    }
+                    .None => match pr_opt {
+                        .Some(pr) => {
+                            validate_iso_text(pr, 1, 35)?
+                            .Some(ReasonKind.Proprietary(pr))
+                        }
+                        .None => fail Error.MissingElement
+                    }
+                }
+            }
+            .None => .None
+        }
+        let add_idxs: Vec<u64> = rinfo.children_matching(ns, "AddtlInf")?
+        let additional_info: Vec<str> = []
+        for aidx in add_idxs {
+            let ael: view XmlElement = rinfo.children.get_view(aidx) ?? continue
+            let at: str = ael.leaf_text()?.trim()
+            validate_iso_text(at, 1, 105)?
+            additional_info.push(at)
+        }
+        reasons.push(StatusReason { reason, additional_info })
+    }
+    reasons
+}
+
+priv fn push_status_reasons(mut out: std.bytes.Bytes, reasons: Vec<StatusReason>) fails { Error } {
+    for r in reasons {
+        out.push_str("<StsRsnInf>")
+        if r.reason is .Some(rk) {
+            out.push_str("<Rsn>")
+            match rk {
+                .Code(cd) => {
+                    validate_external_code(cd, 4)?
+                    push_tag(mut out, "Cd", cd)?
+                }
+                .Proprietary(pr) => {
+                    validate_iso_text(pr, 1, 35)?
+                    push_tag(mut out, "Prtry", pr)?
+                }
+            }
+            out.push_str("</Rsn>")
+        }
+        for info in r.additional_info {
+            validate_iso_text(info, 1, 105)?
+            push_tag(mut out, "AddtlInf", info)?
+        }
+        out.push_str("</StsRsnInf>")
+    }
+}
+
 /// Parses an ISO 20022 `pacs.002.001.10` Payment Status Report.
 /// Preserves all `TxInfAndSts` entries, transaction-level `OrgnlGrpInf`, group status `GrpSts`,
-/// mandatory `OrgnlMsgNmId`, and all `StsRsnInf` blocks.
+/// group-level and transaction-level `StsRsnInf` blocks, and mandatory `OrgnlMsgNmId`.
 pub fn parse_pacs002(xml_str: str) -> Pacs002 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
     let body: view XmlElement = require_document_root(doc, NS_PACS_002, "FIToFIPmtStsRpt")?
+    body.validate_container(NS_PACS_002, ["GrpHdr", "OrgnlGrpInfAndSts", "TxInfAndSts"])?
     let grp: view XmlElement = body.require_child_unique(NS_PACS_002, "GrpHdr")?
+    grp.validate_container(NS_PACS_002, ["MsgId", "CreDtTm"])?
     let msg_id: str = grp.require_text(NS_PACS_002, ["MsgId"])?
     validate_iso_text(msg_id, 1, 35)?
     let creation_time: str = grp.require_text(NS_PACS_002, ["CreDtTm"])?
     validate_iso_datetime(creation_time)?
 
     let org_grp: view XmlElement = body.require_child_unique(NS_PACS_002, "OrgnlGrpInfAndSts")?
+    org_grp.validate_container(NS_PACS_002, ["OrgnlMsgId", "OrgnlMsgNmId", "GrpSts", "StsRsnInf"])?
     let orig_msg_id: str = org_grp.require_text(NS_PACS_002, ["OrgnlMsgId"])?
     validate_iso_text(orig_msg_id, 1, 35)?
     let orig_msg_name_id: str = org_grp.require_text(NS_PACS_002, ["OrgnlMsgNmId"])?
     validate_iso_text(orig_msg_name_id, 1, 35)?
     let group_status: Option<PaymentStatus> = match org_grp.optional_text(NS_PACS_002, ["GrpSts"])? {
-        .Some(s) => .Some(PaymentStatus.parse(s)?)
+        .Some(s) => {
+            let st: PaymentStatus = PaymentStatus.parse(s)?
+            if !st.is_valid_group_status() { fail Error.InvalidStatus }
+            .Some(st)
+        }
         .None => .None
     }
+    let group_reasons: Vec<StatusReason> = parse_status_reasons(org_grp, NS_PACS_002)?
 
     let tx_idxs: Vec<u64> = body.children_matching(NS_PACS_002, "TxInfAndSts")?
     let transactions: Vec<TxStatusInfo> = []
     for idx in tx_idxs {
         let tx: view XmlElement = body.children.get_view(idx) ?? continue
+        tx.validate_container(
+            NS_PACS_002,
+            ["OrgnlGrpInf", "OrgnlEndToEndId", "OrgnlTxId", "OrgnlUETR", "TxSts", "StsRsnInf"],
+        )?
         let orig_group_ref: Option<OriginalGroupRef> = match tx.child_unique(NS_PACS_002, "OrgnlGrpInf")? {
             .Some(og) => {
+                og.validate_container(NS_PACS_002, ["OrgnlMsgId", "OrgnlMsgNmId"])?
                 let omid: str = og.require_text(NS_PACS_002, ["OrgnlMsgId"])?
                 validate_iso_text(omid, 1, 35)?
                 let omnid: str = og.require_text(NS_PACS_002, ["OrgnlMsgNmId"])?
@@ -882,46 +998,14 @@ pub fn parse_pacs002(xml_str: str) -> Pacs002 fails { Error } {
             .None => ""
         }
         let status: Option<PaymentStatus> = match tx.optional_text(NS_PACS_002, ["TxSts"])? {
-            .Some(s) => .Some(PaymentStatus.parse(s)?)
+            .Some(s) => {
+                let st: PaymentStatus = PaymentStatus.parse(s)?
+                if !st.is_valid_tx_status() { fail Error.InvalidStatus }
+                .Some(st)
+            }
             .None => .None
         }
-        let rsn_idxs: Vec<u64> = tx.children_matching(NS_PACS_002, "StsRsnInf")?
-        let reasons: Vec<StatusReason> = []
-        for ridx in rsn_idxs {
-            let rinfo: view XmlElement = tx.children.get_view(ridx) ?? continue
-            let reason: Option<ReasonKind> = match rinfo.child_unique(NS_PACS_002, "Rsn")? {
-                .Some(r) => {
-                    let cd_opt: Option<str> = r.optional_text(NS_PACS_002, ["Cd"])?
-                    let pr_opt: Option<str> = r.optional_text(NS_PACS_002, ["Prtry"])?
-                    if cd_opt is .Some(_) && pr_opt is .Some(_) {
-                        fail Error.UnsupportedStructure
-                    }
-                    match cd_opt {
-                        .Some(cd) => {
-                            validate_external_code(cd, 4)?
-                            .Some(ReasonKind.Code(cd))
-                        }
-                        .None => match pr_opt {
-                            .Some(pr) => {
-                                validate_iso_text(pr, 1, 35)?
-                                .Some(ReasonKind.Proprietary(pr))
-                            }
-                            .None => fail Error.MissingElement
-                        }
-                    }
-                }
-                .None => .None
-            }
-            let add_idxs: Vec<u64> = rinfo.children_matching(NS_PACS_002, "AddtlInf")?
-            let additional_info: Vec<str> = []
-            for aidx in add_idxs {
-                let ael: view XmlElement = rinfo.children.get_view(aidx) ?? continue
-                let at: str = ael.leaf_text()?.trim()
-                validate_iso_text(at, 1, 105)?
-                additional_info.push(at)
-            }
-            reasons.push(StatusReason { reason, additional_info })
-        }
+        let reasons: Vec<StatusReason> = parse_status_reasons(tx, NS_PACS_002)?
         transactions.push(TxStatusInfo {
             orig_group_ref,
             orig_end_to_end_id,
@@ -942,6 +1026,7 @@ pub fn parse_pacs002(xml_str: str) -> Pacs002 fails { Error } {
         orig_msg_id,
         orig_msg_name_id,
         group_status,
+        group_reasons,
         transactions,
     }
 }
@@ -966,8 +1051,10 @@ pub fn serialize_pacs002(msg: Pacs002) -> str fails { Error } {
     push_tag(mut out, "OrgnlMsgId", msg.orig_msg_id)?
     push_tag(mut out, "OrgnlMsgNmId", msg.orig_msg_name_id)?
     if msg.group_status is .Some(gs) {
+        if !gs.is_valid_group_status() { fail Error.InvalidStatus }
         push_tag(mut out, "GrpSts", gs.as_code())?
     }
+    push_status_reasons(mut out, msg.group_reasons)?
     out.push_str("</OrgnlGrpInfAndSts>")
 
     for tx in msg.transactions {
@@ -993,30 +1080,10 @@ pub fn serialize_pacs002(msg: Pacs002) -> str fails { Error } {
             push_tag(mut out, "OrgnlUETR", tx.orig_uetr)?
         }
         if tx.status is .Some(st) {
+            if !st.is_valid_tx_status() { fail Error.InvalidStatus }
             push_tag(mut out, "TxSts", st.as_code())?
         }
-        for r in tx.reasons {
-            out.push_str("<StsRsnInf>")
-            if r.reason is .Some(rk) {
-                out.push_str("<Rsn>")
-                match rk {
-                    .Code(cd) => {
-                        validate_external_code(cd, 4)?
-                        push_tag(mut out, "Cd", cd)?
-                    }
-                    .Proprietary(pr) => {
-                        validate_iso_text(pr, 1, 35)?
-                        push_tag(mut out, "Prtry", pr)?
-                    }
-                }
-                out.push_str("</Rsn>")
-            }
-            for info in r.additional_info {
-                validate_iso_text(info, 1, 105)?
-                push_tag(mut out, "AddtlInf", info)?
-            }
-            out.push_str("</StsRsnInf>")
-        }
+        push_status_reasons(mut out, tx.reasons)?
         out.push_str("</TxInfAndSts>")
     }
 
@@ -1037,6 +1104,10 @@ priv fn parse_camt_entries(
     let ntry_idxs: Vec<u64> = container.children_matching(ns, "Ntry")?
     for idx in ntry_idxs {
         let child: view XmlElement = container.children.get_view(idx) ?? continue
+        child.validate_container(
+            ns,
+            ["Amt", "CdtDbtInd", "RvslInd", "Sts", "BookgDt", "AcctSvcrRef", "BkTxCd", "NtryDtls"],
+        )?
         let amt_el: view XmlElement = child.require_child_unique(ns, "Amt")?
         let amount: Money = parse_money_element(amt_el, false)?
         if !acct_ccy.is_empty() && amount.currency() != acct_ccy {
@@ -1047,7 +1118,9 @@ priv fn parse_camt_entries(
             .Some(v) => parse_xml_bool(v)?
             .None => false
         }
-        let status: EntryStatus = EntryStatus.parse(child.require_text(ns, ["Sts", "Cd"])?)?
+        let sts_el: view XmlElement = child.require_child_unique(ns, "Sts")?
+        sts_el.validate_container(ns, ["Cd"])?
+        let status: EntryStatus = EntryStatus.parse(sts_el.require_text(ns, ["Cd"])?)?
         let booking_date: str = match child.child_unique(ns, "BookgDt")? {
             .Some(bd) => parse_date_or_datetime(bd, ns)?
             .None => ""
@@ -1059,11 +1132,14 @@ priv fn parse_camt_entries(
             }
             .None => ""
         }
-        let domn: view XmlElement = child.require_child_unique(ns, "BkTxCd")?
-            .require_child_unique(ns, "Domn")?
+        let bktx_el: view XmlElement = child.require_child_unique(ns, "BkTxCd")?
+        bktx_el.validate_container(ns, ["Domn"])?
+        let domn: view XmlElement = bktx_el.require_child_unique(ns, "Domn")?
+        domn.validate_container(ns, ["Cd", "Fmly"])?
         let domain: str = domn.require_text(ns, ["Cd"])?
         validate_external_code(domain, 4)?
         let fmly: view XmlElement = domn.require_child_unique(ns, "Fmly")?
+        fmly.validate_container(ns, ["Cd", "SubFmlyCd"])?
         let family: str = fmly.require_text(ns, ["Cd"])?
         validate_external_code(family, 4)?
         let sub_family: str = fmly.require_text(ns, ["SubFmlyCd"])?
@@ -1073,32 +1149,36 @@ priv fn parse_camt_entries(
         let nd_idxs: Vec<u64> = child.children_matching(ns, "NtryDtls")?
         for nd_idx in nd_idxs {
             let nd: view XmlElement = child.children.get_view(nd_idx) ?? continue
+            nd.validate_container(ns, ["TxDtls"])?
             let td_idxs: Vec<u64> = nd.children_matching(ns, "TxDtls")?
             for td_idx in td_idxs {
                 let td: view XmlElement = nd.children.get_view(td_idx) ?? continue
-                let e2e: str = match td.optional_text(ns, ["Refs", "EndToEndId"])? {
-                    .Some(v) => {
+                td.validate_container(ns, ["Refs", "Amt", "CdtDbtInd"])?
+                let e2e: str = ""
+                let uetr: str = ""
+                let tid: str = ""
+                if td.child_unique(ns, "Refs")? is .Some(refs_el) {
+                    // XSD TransactionReferences6 order: EndToEndId, UETR, TxId.
+                    refs_el.validate_container(ns, ["EndToEndId", "UETR", "TxId"])?
+                    if refs_el.optional_text(ns, ["EndToEndId"])? is .Some(v) {
                         validate_iso_text(v, 1, 35)?
-                        v
+                        e2e = v
                     }
-                    .None => ""
-                }
-                let tid: str = match td.optional_text(ns, ["Refs", "TxId"])? {
-                    .Some(v) => {
-                        validate_iso_text(v, 1, 35)?
-                        v
-                    }
-                    .None => ""
-                }
-                let uetr: str = match td.optional_text(ns, ["Refs", "UETR"])? {
-                    .Some(v) => {
+                    if refs_el.optional_text(ns, ["UETR"])? is .Some(v) {
                         validate_uetr(v)?
-                        v
+                        uetr = v
                     }
-                    .None => ""
+                    if refs_el.optional_text(ns, ["TxId"])? is .Some(v) {
+                        validate_iso_text(v, 1, 35)?
+                        tid = v
+                    }
                 }
                 let td_amt: Option<Money> = match td.child_unique(ns, "Amt")? {
                     .Some(ae) => .Some(parse_money_element(ae, false)?)
+                    .None => .None
+                }
+                let td_dir: Option<CreditDebit> = match td.optional_text(ns, ["CdtDbtInd"])? {
+                    .Some(ds) => .Some(CreditDebit.parse(ds)?)
                     .None => .None
                 }
                 tx_details.push(EntryTxDetail {
@@ -1106,6 +1186,7 @@ priv fn parse_camt_entries(
                     tx_id: tid,
                     uetr,
                     amount: td_amt,
+                    direction: td_dir,
                 })
             }
         }
@@ -1164,24 +1245,28 @@ priv fn push_camt_entries_xml(
             out.push_str("<NtryDtls>")
             for td in e.tx_details {
                 out.push_str("<TxDtls>")
-                if !td.end_to_end_id.is_empty() || !td.tx_id.is_empty() || !td.uetr.is_empty() {
+                if !td.end_to_end_id.is_empty() || !td.uetr.is_empty() || !td.tx_id.is_empty() {
+                    // TransactionReferences6 XSD sequence: EndToEndId, UETR, TxId!
                     out.push_str("<Refs>")
                     if !td.end_to_end_id.is_empty() {
                         validate_iso_text(td.end_to_end_id, 1, 35)?
                         push_tag(mut out, "EndToEndId", td.end_to_end_id)?
                     }
-                    if !td.tx_id.is_empty() {
-                        validate_iso_text(td.tx_id, 1, 35)?
-                        push_tag(mut out, "TxId", td.tx_id)?
-                    }
                     if !td.uetr.is_empty() {
                         validate_uetr(td.uetr)?
                         push_tag(mut out, "UETR", td.uetr)?
+                    }
+                    if !td.tx_id.is_empty() {
+                        validate_iso_text(td.tx_id, 1, 35)?
+                        push_tag(mut out, "TxId", td.tx_id)?
                     }
                     out.push_str("</Refs>")
                 }
                 if td.amount is .Some(am) {
                     push_money_tag(mut out, "Amt", am, false)?
+                }
+                if td.direction is .Some(dir) {
+                    push_tag(mut out, "CdtDbtInd", dir.as_code())?
                 }
                 out.push_str("</TxDtls>")
             }
@@ -1196,7 +1281,9 @@ priv fn push_camt_entries_xml(
 pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
     let body: view XmlElement = require_document_root(doc, NS_CAMT_053, "BkToCstmrStmt")?
+    body.validate_container(NS_CAMT_053, ["GrpHdr", "Stmt"])?
     let grp: view XmlElement = body.require_child_unique(NS_CAMT_053, "GrpHdr")?
+    grp.validate_container(NS_CAMT_053, ["MsgId", "CreDtTm"])?
     let msg_id: str = grp.require_text(NS_CAMT_053, ["MsgId"])?
     validate_iso_text(msg_id, 1, 35)?
     let creation_time: str = grp.require_text(NS_CAMT_053, ["CreDtTm"])?
@@ -1209,6 +1296,7 @@ pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
     let statements: Vec<AccountStatement> = []
     for sidx in stmt_idxs {
         let stmt: view XmlElement = body.children.get_view(sidx) ?? continue
+        stmt.validate_container(NS_CAMT_053, ["Id", "Acct", "Bal", "Ntry"])?
         let stmt_id: str = stmt.require_text(NS_CAMT_053, ["Id"])?
         validate_iso_text(stmt_id, 1, 35)?
         let acct_el: view XmlElement = stmt.require_child_unique(NS_CAMT_053, "Acct")?
@@ -1228,7 +1316,12 @@ pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
         let balances: Vec<StatementBalance> = []
         for bidx in bal_idxs {
             let bal: view XmlElement = stmt.children.get_view(bidx) ?? continue
-            let code: str = bal.require_text(NS_CAMT_053, ["Tp", "CdOrPrtry", "Cd"])?
+            bal.validate_container(NS_CAMT_053, ["Tp", "Amt", "CdtDbtInd", "Dt"])?
+            let tp_el: view XmlElement = bal.require_child_unique(NS_CAMT_053, "Tp")?
+            tp_el.validate_container(NS_CAMT_053, ["CdOrPrtry"])?
+            let cop_el: view XmlElement = tp_el.require_child_unique(NS_CAMT_053, "CdOrPrtry")?
+            cop_el.validate_container(NS_CAMT_053, ["Cd"])?
+            let code: str = cop_el.require_text(NS_CAMT_053, ["Cd"])?
             validate_external_code(code, 4)?
             let bamt_el: view XmlElement = bal.require_child_unique(NS_CAMT_053, "Amt")?
             let bamt: Money = parse_money_element(bamt_el, false)?
@@ -1317,7 +1410,9 @@ pub fn serialize_camt053(msg: Camt053) -> str fails { Error } {
 pub fn parse_camt054(xml_str: str) -> Camt054 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
     let body: view XmlElement = require_document_root(doc, NS_CAMT_054, "BkToCstmrDbtCdtNtfctn")?
+    body.validate_container(NS_CAMT_054, ["GrpHdr", "Ntfctn"])?
     let grp: view XmlElement = body.require_child_unique(NS_CAMT_054, "GrpHdr")?
+    grp.validate_container(NS_CAMT_054, ["MsgId", "CreDtTm"])?
     let msg_id: str = grp.require_text(NS_CAMT_054, ["MsgId"])?
     validate_iso_text(msg_id, 1, 35)?
     let creation_time: str = grp.require_text(NS_CAMT_054, ["CreDtTm"])?
@@ -1330,6 +1425,7 @@ pub fn parse_camt054(xml_str: str) -> Camt054 fails { Error } {
     let notifications: Vec<AccountNotification> = []
     for nidx in n_idxs {
         let ntf: view XmlElement = body.children.get_view(nidx) ?? continue
+        ntf.validate_container(NS_CAMT_054, ["Id", "Acct", "Ntry"])?
         let ntfctn_id: str = ntf.require_text(NS_CAMT_054, ["Id"])?
         validate_iso_text(ntfctn_id, 1, 35)?
         let acct_el: view XmlElement = ntf.require_child_unique(NS_CAMT_054, "Acct")?
@@ -1403,14 +1499,18 @@ pub fn serialize_camt054(msg: Camt054) -> str fails { Error } {
 pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
     let doc: XmlElement = parse_xml(xml_str)?
     let body: view XmlElement = require_document_root(doc, NS_PAIN_001, "CstmrCdtTrfInitn")?
+    body.validate_container(NS_PAIN_001, ["GrpHdr", "PmtInf"])?
     let grp: view XmlElement = body.require_child_unique(NS_PAIN_001, "GrpHdr")?
+    grp.validate_container(NS_PAIN_001, ["MsgId", "CreDtTm", "NbOfTxs", "CtrlSum", "InitgPty"])?
     let msg_id: str = grp.require_text(NS_PAIN_001, ["MsgId"])?
     validate_iso_text(msg_id, 1, 35)?
     let creation_time: str = grp.require_text(NS_PAIN_001, ["CreDtTm"])?
     validate_iso_datetime(creation_time)?
     let grp_nb_of_txs: u64 = parse_nb_of_txs(grp.require_text(NS_PAIN_001, ["NbOfTxs"])?)?
     let grp_ctrl_sum: Option<str> = grp.optional_text(NS_PAIN_001, ["CtrlSum"])?
-    let initiating_party: str = grp.require_text(NS_PAIN_001, ["InitgPty", "Nm"])?
+    let initg_el: view XmlElement = grp.require_child_unique(NS_PAIN_001, "InitgPty")?
+    initg_el.validate_container(NS_PAIN_001, ["Nm"])?
+    let initiating_party: str = initg_el.require_text(NS_PAIN_001, ["Nm"])?
     validate_iso_text(initiating_party, 1, 140)?
 
     let pmt_idxs: Vec<u64> = body.children_matching(NS_PAIN_001, "PmtInf")?
@@ -1424,6 +1524,10 @@ pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
 
     for pidx in pmt_idxs {
         let pmt: view XmlElement = body.children.get_view(pidx) ?? continue
+        pmt.validate_container(
+            NS_PAIN_001,
+            ["PmtInfId", "PmtMtd", "NbOfTxs", "CtrlSum", "ReqdExctnDt", "Dbtr", "DbtrAcct", "DbtrAgt", "CdtTrfTxInf"],
+        )?
         let payment_info_id: str = pmt.require_text(NS_PAIN_001, ["PmtInfId"])?
         validate_iso_text(payment_info_id, 1, 35)?
         let payment_method: PaymentMethod = PaymentMethod.parse(
@@ -1433,7 +1537,9 @@ pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
         let pmt_ctrl_opt: Option<str> = pmt.optional_text(NS_PAIN_001, ["CtrlSum"])?
         let req_dt_el: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "ReqdExctnDt")?
         let requested_execution_date: str = parse_date_or_datetime(req_dt_el, NS_PAIN_001)?
-        let debtor_name: str = pmt.require_text(NS_PAIN_001, ["Dbtr", "Nm"])?
+        let dbtr_el: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "Dbtr")?
+        dbtr_el.validate_container(NS_PAIN_001, ["Nm"])?
+        let debtor_name: str = dbtr_el.require_text(NS_PAIN_001, ["Nm"])?
         validate_iso_text(debtor_name, 1, 140)?
         let dbtr_acct: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "DbtrAcct")?
         let debtor_account: AccountId = extract_account_id(dbtr_acct, NS_PAIN_001)?
@@ -1454,23 +1560,33 @@ pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
         let pmt_amounts: Vec<Money> = []
         for tidx in tx_idxs {
             let child: view XmlElement = pmt.children.get_view(tidx) ?? continue
-            let end_to_end_id: str = child.require_text(NS_PAIN_001, ["PmtId", "EndToEndId"])?
+            child.validate_container(
+                NS_PAIN_001,
+                ["PmtId", "Amt", "CdtrAgt", "Cdtr", "CdtrAcct", "RmtInf"],
+            )?
+            let pmt_id_el: view XmlElement = child.require_child_unique(NS_PAIN_001, "PmtId")?
+            pmt_id_el.validate_container(NS_PAIN_001, ["EndToEndId", "UETR"])?
+            let end_to_end_id: str = pmt_id_el.require_text(NS_PAIN_001, ["EndToEndId"])?
             validate_iso_text(end_to_end_id, 1, 35)?
-            let uetr: str = match child.optional_text(NS_PAIN_001, ["PmtId", "UETR"])? {
+            let uetr: str = match pmt_id_el.optional_text(NS_PAIN_001, ["UETR"])? {
                 .Some(v) => {
                     validate_uetr(v)?
                     v
                 }
                 .None => ""
             }
-            let amt_el: view XmlElement = child.require_child_unique(NS_PAIN_001, "Amt")?
-                .require_child_unique(NS_PAIN_001, "InstdAmt")?
+            let amt_wrap: view XmlElement = child.require_child_unique(NS_PAIN_001, "Amt")?
+            // Reject conflicting EqvtAmt / InstdAmt choices strictly!
+            amt_wrap.validate_container(NS_PAIN_001, ["InstdAmt"])?
+            let amt_el: view XmlElement = amt_wrap.require_child_unique(NS_PAIN_001, "InstdAmt")?
             let amount: Money = parse_money_element(amt_el, true)?
             let creditor_agent: Option<AgentId> = match child.child_unique(NS_PAIN_001, "CdtrAgt")? {
                 .Some(ca) => .Some(extract_agent_id(ca, NS_PAIN_001)?)
                 .None => .None
             }
-            let creditor_name: str = child.require_text(NS_PAIN_001, ["Cdtr", "Nm"])?
+            let cdtr_el: view XmlElement = child.require_child_unique(NS_PAIN_001, "Cdtr")?
+            cdtr_el.validate_container(NS_PAIN_001, ["Nm"])?
+            let creditor_name: str = cdtr_el.require_text(NS_PAIN_001, ["Nm"])?
             validate_iso_text(creditor_name, 1, 140)?
             let cdtr_acct: view XmlElement = child.require_child_unique(NS_PAIN_001, "CdtrAcct")?
             let creditor_account: AccountId = extract_account_id(cdtr_acct, NS_PAIN_001)?

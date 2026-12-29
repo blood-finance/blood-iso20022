@@ -218,6 +218,8 @@ pub fn Money.format_amount(m: Money) -> str {
 
 /// Parses an ISO 20022 `CtrlSum` decimal (without currency attribute) scaled to `target_scale` minor units.
 pub fn parse_decimal_at_scale(text: str, target_scale: u8) -> u64 fails { Error } {
+    // Validate scale upfront BEFORE scanning digits so unsupported scales fail cleanly and never trap.
+    let mult: u64 = pow10_checked(target_scale)?
     let b: [u8] = text
     if b.len() == 0 {
         fail Error.InvalidMoney
@@ -242,10 +244,12 @@ pub fn parse_decimal_at_scale(text: str, target_scale: u8) -> u64 fails { Error 
                 let w10: u64 = whole.checked_mul(10) catch { _ => fail Error.InvalidMoney }
                 whole = w10.checked_add(d) catch { _ => fail Error.InvalidMoney }
             } else {
+                if frac_digits >= 5u8 {
+                    fail Error.ControlTotalMismatch
+                }
                 frac_digits += 1u8
                 if frac_digits > target_scale {
-                    // Reject non-zero excess digits; allow trailing zeros only if within scale.
-                    if d != 0 || frac_digits > 5u8 {
+                    if d != 0 {
                         fail Error.ControlTotalMismatch
                     }
                 } else {
@@ -265,7 +269,6 @@ pub fn parse_decimal_at_scale(text: str, target_scale: u8) -> u64 fails { Error 
     for _ in 0..rem_pad.to_u64() {
         frac = frac.checked_mul(10) catch { _ => fail Error.InvalidMoney }
     }
-    let mult: u64 = pow10_checked(target_scale)?
     let scaled_whole: u64 = whole.checked_mul(mult) catch { _ => fail Error.InvalidMoney }
     let total: u64 = scaled_whole.checked_add(frac) catch { _ => fail Error.InvalidMoney }
     if total > MAX_ISO_MINOR_UNITS {

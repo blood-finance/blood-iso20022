@@ -78,7 +78,17 @@ test "IBAN registry structure, BIC 2014 syntax, UETR, BSB, and ISO 8601 date/tim
 
     validate_iso_datetime("2026-12-30T03:15:00Z")?
     validate_iso_datetime("2026-12-30T14:15:00.123+11:00")?
+    validate_iso_datetime("2026-12-30T03:15:00+14:00")?
+    validate_iso_datetime("2026-12-30T03:15:00-14:00")?
+    // W3C XML Schema dateTime bounds timezone offsets strictly to [-14:00, +14:00]
+    assert (try validate_iso_datetime("2026-12-30T03:15:00+14:01")) == .Err(Error.InvalidDateTime)
+    assert (try validate_iso_datetime("2026-12-30T03:15:00-15:00")) == .Err(Error.InvalidDateTime)
     assert (try validate_iso_datetime("2026-12-30T25:00:00Z")) == .Err(Error.InvalidDateTime)
+
+    // SEPA overseas territory BICs (e.g. RE, GP, MQ, AX) accepted; parse_decimal_at_scale rejects invalid scale cleanly
+    validate_bic("BNPARERXXXX")?
+    validate_bic("ALABAX22")?
+    assert (try parse_decimal_at_scale("1.0000000", 99u8)) == .Err(Error.CurrencyScaleMismatch)
 }
 
 test "XML security: XXE, namespaces, duplicate attrs, comments, mixed content, char refs, and well-formedness" {
@@ -203,16 +213,33 @@ test "pacs.008.001.08 multi-tx, FedNow ClrSysMmbId, XSD element order, and adver
         "<IntrBkSttlmAmt Ccy=\"EUR\">499.95</IntrBkSttlmAmt><IntrBkSttlmAmt Ccy=\"EUR\">1.00</IntrBkSttlmAmt>",
     )
     assert (try parse_pacs008(dup_amt)) == .Err(Error.DuplicateElement)
+
+    // Out-of-order schema children, unmodelled children, and non-whitespace text in element-only containers rejected!
+    let bad_order: str = wire.replace(
+        "<MsgId>SEPA-INST-2026-01</MsgId><CreDtTm>2026-12-30T03:15:00Z</CreDtTm>",
+        "<CreDtTm>2026-12-30T03:15:00Z</CreDtTm><MsgId>SEPA-INST-2026-01</MsgId>",
+    )
+    assert (try parse_pacs008(bad_order)) == .Err(Error.UnsupportedStructure)
+    let unmodelled: str = wire.replace("<ChrgBr>SLEV</ChrgBr>", "<InstdAmt Ccy=\"EUR\">499.95</InstdAmt><ChrgBr>SLEV</ChrgBr>")
+    assert (try parse_pacs008(unmodelled)) == .Err(Error.UnsupportedStructure)
+    let junk_text: str = wire.replace("<GrpHdr>", "<GrpHdr>JUNK")
+    assert (try parse_pacs008(junk_text)) == .Err(Error.InvalidXml)
 }
 
 test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant roundtrips" {
-    // 1. pacs.002 with OrgnlMsgNmId, per-tx OrgnlGrpInf, multiple TxInfAndSts, and validated reason codes
+    // 1. pacs.002 with OrgnlMsgNmId, group-level StsRsnInf, per-tx OrgnlGrpInf, multiple TxInfAndSts, and status context checks
     let p002: Pacs002 = Pacs002 {
         msg_id: "STS-001",
         creation_time: "2026-12-30T03:20:00Z",
         orig_msg_id: "NPP-20261230-0001",
         orig_msg_name_id: "pacs.008.001.08",
         group_status: .Some(PaymentStatus.Part),
+        group_reasons: [
+            StatusReason {
+                reason: .Some(ReasonKind.Code("NARR")),
+                additional_info: ["Partial batch accepted"],
+            },
+        ],
         transactions: [
             TxStatusInfo {
                 orig_group_ref: .None,
@@ -239,11 +266,13 @@ test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant
     }
     let p002_xml: str = serialize_pacs002(p002)?
     assert parse_pacs002(p002_xml)? == p002
-    // Invalid >4 char ISO reason code rejected
+    // Invalid >4 char ISO reason code rejected; PART rejected at TxSts level
     let bad_rsn: str = p002_xml.replace("<Cd>AC04</Cd>", "<Cd>NOTACODE</Cd>")
     assert (try parse_pacs002(bad_rsn)) == .Err(Error.InvalidFieldLength)
+    let bad_tx_sts: str = p002_xml.replace("<TxSts>ACSC</TxSts>", "<TxSts>PART</TxSts>")
+    assert (try parse_pacs002(bad_tx_sts)) == .Err(Error.InvalidStatus)
 
-    // 2. camt.053 with mandatory Bal, Sts, RvslInd, BkTxCd, and multiple TxDtls
+    // 2. camt.053 with mandatory Bal, Sts, RvslInd, BkTxCd, TxDtls with BOTH UETR + TxId (XSD order: EndToEndId, UETR, TxId) + CdtDbtInd!
     let btx: BankTxCode = BankTxCode { domain: "PMNT", family: "RCDT", sub_family: "ESCT" }
     let stmt: Camt053 = Camt053 {
         msg_id: "CAMT53-20261230",
@@ -271,8 +300,18 @@ test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant
                         reference: "REF-100",
                         bank_tx_code: btx.clone(),
                         tx_details: [
-                            EntryTxDetail { end_to_end_id: "E2E-A", amount: .Some(Money.parse("EUR", "150.00")?) },
-                            EntryTxDetail { end_to_end_id: "E2E-B", amount: .Some(Money.parse("EUR", "100.00")?) },
+                            EntryTxDetail {
+                                end_to_end_id: "E2E-A",
+                                tx_id: "TX-A",
+                                uetr: "97ed4827-7b6f-4491-a06f-b548d5a7512d",
+                                amount: .Some(Money.parse("EUR", "150.00")?),
+                                direction: .Some(CreditDebit.Crdt),
+                            },
+                            EntryTxDetail {
+                                end_to_end_id: "E2E-B",
+                                amount: .Some(Money.parse("EUR", "100.00")?),
+                                direction: .Some(CreditDebit.Dbit),
+                            },
                         ],
                     },
                     StatementEntry {
@@ -290,8 +329,11 @@ test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant
         ],
     }
     let stmt_xml: str = serialize_camt053(stmt)?
+    // Verify TransactionReferences6 XSD order: EndToEndId -> UETR -> TxId, and TxDtls/CdtDbtInd preserved!
+    assert stmt_xml.contains("<Refs><EndToEndId>E2E-A</EndToEndId><UETR>97ed4827-7b6f-4491-a06f-b548d5a7512d</UETR><TxId>TX-A</TxId></Refs><Amt Ccy=\"EUR\">150.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>")
     let stmt_rt: Camt053 = parse_camt053(stmt_xml)?
     assert stmt_rt == stmt
+    assert stmt_rt.statements[0].entries[0].tx_details[1].direction == .Some(CreditDebit.Dbit)
     assert stmt_rt.statements[0].entries[1].reversal
     assert stmt_rt.statements[0].entries[1].status == EntryStatus.Pdng
 

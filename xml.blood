@@ -142,6 +142,43 @@ pub fn XmlElement.find_unique_path(
     .Some(cur)
 }
 
+/// Validates an element-only ISO container strictly against its schema child sequence:
+/// - Rejects any non-whitespace character data inside element-only content
+/// - Rejects any child in a foreign namespace (`NamespaceMismatch`)
+/// - Rejects any unmodelled / unknown child element (`UnsupportedStructure`)
+/// - Enforces non-decreasing schema element order (`UnsupportedStructure` if out of order)
+pub fn XmlElement.validate_container(
+    el: XmlElement,
+    want_ns: str,
+    allowed_order: [str],
+) fails { Error } {
+    if !el.text.trim().is_empty() {
+        fail Error.InvalidXml
+    }
+    let last_rank: u64 = 0
+    for i in 0..el.children.len() {
+        let c: view XmlElement = el.children.get_view(i) ?? continue
+        if c.ns_uri != want_ns {
+            fail Error.NamespaceMismatch
+        }
+        let rank: Option<u64> = .None
+        for r in 0..allowed_order.len() {
+            if c.local == allowed_order[r] {
+                rank = .Some(r)
+                break
+            }
+        }
+        let found_rank: u64 = match rank {
+            .Some(r) => r
+            .None => fail Error.UnsupportedStructure
+        }
+        if found_rank < last_rank {
+            fail Error.UnsupportedStructure
+        }
+        last_rank = found_rank
+    }
+}
+
 /// Extracts exact leaf text from a simple-content element, hard-rejecting mixed child elements.
 pub fn XmlElement.leaf_text(el: XmlElement) -> str fails { Error } {
     if !el.children.is_empty() {
@@ -699,6 +736,7 @@ priv fn parse_element(
     let ns_mark: u64 = ns_stack.len()
     let seen_default_xmlns: bool = false
     let declared_prefixes: Vec<str> = []
+    let lexical_attr_count: u64 = 0
 
     let self_closing: bool = false
     loop {
@@ -719,9 +757,10 @@ priv fn parse_element(
         if ws == 0 {
             fail Error.InvalidXml
         }
-        if raw_attrs.len() + declared_prefixes.len() >= MAX_XML_ATTRS_PER_ELEM {
+        if lexical_attr_count >= MAX_XML_ATTRS_PER_ELEM {
             fail Error.ResourceLimitExceeded
         }
+        lexical_attr_count += 1
         let attr_name: str = read_name(b, mut pos)?
         let _ = skip_ws(b, mut pos)
         if pos >= b.len() || b[pos] != '=' {
