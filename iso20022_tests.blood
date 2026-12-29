@@ -92,7 +92,7 @@ test "IBAN covers all major BBAN jurisdictions, check digit range 02..98, and mo
     assert (try validate_iban("CH93A0762011623852957")) == .Err(Error.InvalidIban)
 }
 
-test "BIC validates BIC8/BIC11 and all 249 ISO 3166-1 alpha-2 country codes plus XK" {
+test "BIC validates BIC8/BIC11 across sampled ISO 3166-1 alpha-2 codes and XK" {
     validate_bic("CTBAAU2S")?
     validate_bic("CTBAAU2SXXX")?
     validate_bic("A1BCDE12")?

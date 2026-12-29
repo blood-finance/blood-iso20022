@@ -295,7 +295,7 @@ test "pain.001.001.09 enforces PmtInf/GrpHdr NbOfTxs & CtrlSum, empty guards, an
     assert (try parse_pain001(xml.replace("<PmtMtd>TRA</PmtMtd><NbOfTxs>1</NbOfTxs>", "<PmtMtd>TRA</PmtMtd><NbOfTxs>2</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
     assert (try parse_pain001(xml.replace("<CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs>", "<CreDtTm>2026-12-30T05:00:00Z</CreDtTm><NbOfTxs>9</NbOfTxs>"))) == .Err(Error.TransactionCountMismatch)
 
-    // Unmodelled <Ccy> on pain.001 DbtrAcct & CdtrAcct rejected (Fable note!)
+    // Unmodelled <Ccy> on pain.001 DbtrAcct & CdtrAcct rejected
     assert (try parse_pain001(xml.replace("</DbtrAcct>", "<Ccy>AUD</Ccy></DbtrAcct>"))) == .Err(Error.UnsupportedStructure)
     assert (try parse_pain001(xml.replace("</CdtrAcct>", "<Ccy>AUD</Ccy></CdtrAcct>"))) == .Err(Error.UnsupportedStructure)
 
