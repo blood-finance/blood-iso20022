@@ -224,6 +224,12 @@ test "pacs.008.001.08 multi-tx, FedNow ClrSysMmbId, XSD element order, and adver
     assert (try parse_pacs008(unmodelled)) == .Err(Error.UnsupportedStructure)
     let junk_text: str = wire.replace("<GrpHdr>", "<GrpHdr>JUNK")
     assert (try parse_pacs008(junk_text)) == .Err(Error.InvalidXml)
+    // Unmodelled <Ccy> inside pacs.008 DbtrAcct rejected rather than silently discarded!
+    let acct_ccy: str = wire.replace(
+        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>",
+        "<DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>USD</Ccy></DbtrAcct>",
+    )
+    assert (try parse_pacs008(acct_ccy)) == .Err(Error.UnsupportedStructure)
 }
 
 test "pacs.002, camt.053, camt.054, and multi-PmtInf pain.001 full XSD-compliant roundtrips" {

@@ -417,8 +417,12 @@ priv fn require_document_root(
     doc.require_child_unique(expected_ns, expected_body)?
 }
 
-priv fn extract_account_id(acct_el: view XmlElement, ns: str) -> AccountId fails { Error } {
-    acct_el.validate_container(ns, ["Id", "Ccy"])?
+priv fn extract_account_id(acct_el: view XmlElement, ns: str, allow_ccy: bool) -> AccountId fails { Error } {
+    if allow_ccy {
+        acct_el.validate_container(ns, ["Id", "Ccy"])?
+    } else {
+        acct_el.validate_container(ns, ["Id"])?
+    }
     let id_el: view XmlElement = acct_el.require_child_unique(ns, "Id")?
     id_el.validate_container(ns, ["IBAN", "Othr"])?
     let iban_opt: Option<str> = id_el.optional_text(ns, ["IBAN"])?
@@ -761,7 +765,7 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
         let debtor_name: str = dbtr_el.require_text(NS_PACS_008, ["Nm"])?
         validate_iso_text(debtor_name, 1, 140)?
         let dbtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "DbtrAcct")?
-        let debtor_account: AccountId = extract_account_id(dbtr_acct_el, NS_PACS_008)?
+        let debtor_account: AccountId = extract_account_id(dbtr_acct_el, NS_PACS_008, false)?
         let dbtr_agt_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "DbtrAgt")?
         let debtor_agent: AgentId = extract_agent_id(dbtr_agt_el, NS_PACS_008)?
 
@@ -772,7 +776,7 @@ pub fn parse_pacs008(xml_str: str) -> Pacs008 fails { Error } {
         let creditor_name: str = cdtr_el.require_text(NS_PACS_008, ["Nm"])?
         validate_iso_text(creditor_name, 1, 140)?
         let cdtr_acct_el: view XmlElement = tx.require_child_unique(NS_PACS_008, "CdtrAcct")?
-        let creditor_account: AccountId = extract_account_id(cdtr_acct_el, NS_PACS_008)?
+        let creditor_account: AccountId = extract_account_id(cdtr_acct_el, NS_PACS_008, false)?
 
         let remittance_info: Vec<str> = extract_remittance_ustrd(tx, NS_PACS_008)?
         amounts.push(amount.clone())
@@ -1300,7 +1304,7 @@ pub fn parse_camt053(xml_str: str) -> Camt053 fails { Error } {
         let stmt_id: str = stmt.require_text(NS_CAMT_053, ["Id"])?
         validate_iso_text(stmt_id, 1, 35)?
         let acct_el: view XmlElement = stmt.require_child_unique(NS_CAMT_053, "Acct")?
-        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_053)?
+        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_053, true)?
         let currency: str = match acct_el.optional_text(NS_CAMT_053, ["Ccy"])? {
             .Some(c) => {
                 let _ = currency_scale(c)?
@@ -1429,7 +1433,7 @@ pub fn parse_camt054(xml_str: str) -> Camt054 fails { Error } {
         let ntfctn_id: str = ntf.require_text(NS_CAMT_054, ["Id"])?
         validate_iso_text(ntfctn_id, 1, 35)?
         let acct_el: view XmlElement = ntf.require_child_unique(NS_CAMT_054, "Acct")?
-        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_054)?
+        let account_id: AccountId = extract_account_id(acct_el, NS_CAMT_054, true)?
         let currency: str = match acct_el.optional_text(NS_CAMT_054, ["Ccy"])? {
             .Some(c) => {
                 let _ = currency_scale(c)?
@@ -1542,7 +1546,7 @@ pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
         let debtor_name: str = dbtr_el.require_text(NS_PAIN_001, ["Nm"])?
         validate_iso_text(debtor_name, 1, 140)?
         let dbtr_acct: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "DbtrAcct")?
-        let debtor_account: AccountId = extract_account_id(dbtr_acct, NS_PAIN_001)?
+        let debtor_account: AccountId = extract_account_id(dbtr_acct, NS_PAIN_001, false)?
         let dbtr_agt: view XmlElement = pmt.require_child_unique(NS_PAIN_001, "DbtrAgt")?
         let debtor_agent: AgentId = extract_agent_id(dbtr_agt, NS_PAIN_001)?
 
@@ -1589,7 +1593,7 @@ pub fn parse_pain001(xml_str: str) -> Pain001 fails { Error } {
             let creditor_name: str = cdtr_el.require_text(NS_PAIN_001, ["Nm"])?
             validate_iso_text(creditor_name, 1, 140)?
             let cdtr_acct: view XmlElement = child.require_child_unique(NS_PAIN_001, "CdtrAcct")?
-            let creditor_account: AccountId = extract_account_id(cdtr_acct, NS_PAIN_001)?
+            let creditor_account: AccountId = extract_account_id(cdtr_acct, NS_PAIN_001, false)?
             let remittance_info: Vec<str> = extract_remittance_ustrd(child, NS_PAIN_001)?
 
             pmt_amounts.push(amount.clone())

@@ -345,6 +345,7 @@ priv fn is_iso3166_country(cc: str) -> bool {
     || cc == "GU" || cc == "IO" || cc == "MF" || cc == "MP" || cc == "MQ" || cc == "MS" || cc == "NC"
     || cc == "NF" || cc == "NU" || cc == "PF" || cc == "PM" || cc == "PN" || cc == "RE" || cc == "SH"
     || cc == "SJ" || cc == "TF" || cc == "TK" || cc == "UM" || cc == "WF" || cc == "YT"
+    || cc == "AQ" || cc == "AS" || cc == "BV" || cc == "HM"
 }
 
 priv fn parse_digits_fixed(b: [u8], start: u64, count: u64) -> u64 fails { Error } {
