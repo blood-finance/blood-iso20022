@@ -1,8 +1,30 @@
-# `blood-iso20022`
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg" />
+    <img src="assets/banner-dark.svg" alt="blood-iso20022 — Integer-exact ISO 20022 XML codec (pacs.008/002, camt.053/054, pain.001)" width="100%" />
+  </picture>
+</div>
 
-**A hardened, integer-exact, zero-capability (`caps: []`) ISO 20022 XML subset codec for `pacs.008`, `pacs.002`, `camt.053`, `camt.054`, and `pain.001` written in [Blood](https://github.com/anomalyco/blood).**
+<p align="center">
+  <strong>Integer-exact ISO 20022 XML codec (pacs.008/002, camt.053/054, pain.001).</strong>
+</p>
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Implements a strict, schema-ordered subset of five ISO 20022 message definitions (rejecting unmodelled or out-of-order child elements with `Error.UnsupportedStructure`; note that unmodelled XML attributes on modelled elements are ignored unless explicitly checked). Not a full rail certification suite for NPP, FedNow, SEPA Instant, or SWIFT CBPR+ `AppHdr` envelopes. Do not use for production real-money settlement yet.
+<p align="center">
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.26-dc2626?style=flat-square" alt="Blood 0.0.26" /></a>
+  <img src="https://img.shields.io/badge/caps-none%20%5B%5D-dc2626?style=flat-square" alt="caps: []" />
+  <a href="https://github.com/jackrdye/blood-mutants"><img src="https://img.shields.io/badge/mutants-87.65%25-238636?style=flat-square" alt="Mutation kill rate 87.65%" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f6feb?style=flat-square" alt="MIT OR Apache-2.0" /></a>
+</p>
+
+<p align="center">
+  <a href="#verification--performance-scorecard">Scorecard</a> ·
+  <a href="#install">Quickstart</a> ·
+  <a href="https://github.com/blood-finance">Blood Finance Org</a>
+</p>
+
+> [!WARNING]
+> **Pre-alpha / unaudited.** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Not audited and not intended for production real-money funds — use synthetic data only.
 
 ## Verification & Performance Scorecard
 
