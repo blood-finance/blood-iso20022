@@ -2,11 +2,11 @@
 
 **A hardened, integer-exact, zero-capability (`caps: []`) ISO 20022 XML subset codec for `pacs.008`, `pacs.002`, `camt.053`, `camt.054`, and `pain.001` written in [Blood](https://github.com/anomalyco/blood).**
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict, schema-ordered subset of five ISO 20022 message definitions (rejecting unmodelled or out-of-order child elements with `Error.UnsupportedStructure`; note that unmodelled XML attributes on modelled elements are ignored unless explicitly checked). Not a full rail certification suite for NPP, FedNow, SEPA Instant, or SWIFT CBPR+ `AppHdr` envelopes. Do not use for production real-money settlement yet.
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Implements a strict, schema-ordered subset of five ISO 20022 message definitions (rejecting unmodelled or out-of-order child elements with `Error.UnsupportedStructure`; note that unmodelled XML attributes on modelled elements are ignored unless explicitly checked). Not a full rail certification suite for NPP, FedNow, SEPA Instant, or SWIFT CBPR+ `AppHdr` envelopes. Do not use for production real-money settlement yet.
 
 ## Verification & Performance Scorecard
 
-| Axis | Verified Status (`Blood 0.0.26 #26b18274`, Apple M4 Max) |
+| Axis | Verified Status (`Blood 0.0.28 #43475fb3` check/lint/test; fuzz/mutants/benches `0.0.26`, Apple M4 Max) |
 | :--- | :--- |
 | **Capability Isolation** | `caps: []` · zero production `needs {}` host services |
 | **Checks & Sanitizers** | `blood check --all-errors` · `0` lint · 15/15 VM & `-O3` · `--guard=underflow` · `--asan` *(note: `--ubsan` also passes, instruments C/ObjC only)* |
