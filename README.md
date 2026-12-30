@@ -1,8 +1,8 @@
 # `blood-iso20022`
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict, schema-ordered subset of five ISO 20022 message definitions (rejecting unmodelled or out-of-order child elements with `Error.UnsupportedStructure`; note that unmodelled XML attributes on modelled elements are ignored unless explicitly checked). Not a full rail certification suite for NPP, FedNow, SEPA Instant, or SWIFT CBPR+ `AppHdr` envelopes. Do not use for production real-money settlement yet.
+**A hardened, integer-exact, zero-capability (`caps: []`) ISO 20022 XML subset codec for `pacs.008`, `pacs.002`, `camt.053`, `camt.054`, and `pain.001` written in [Blood](https://github.com/anomalyco/blood).**
 
-**`blood-iso20022`** is a hardened, integer-exact, zero-capability (`caps: []`) ISO 20022 XML subset codec written in [Blood](https://github.com/anomalyco/blood).
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict, schema-ordered subset of five ISO 20022 message definitions (rejecting unmodelled or out-of-order child elements with `Error.UnsupportedStructure`; note that unmodelled XML attributes on modelled elements are ignored unless explicitly checked). Not a full rail certification suite for NPP, FedNow, SEPA Instant, or SWIFT CBPR+ `AppHdr` envelopes. Do not use for production real-money settlement yet.
 
 ## Verification & Performance Scorecard
 
@@ -42,6 +42,8 @@
 ```sh
 blood pkg add github:blood-finance/blood-iso20022@v0.1.0 --name blood_iso20022
 ```
+
+> Star `blood-iso20022` to keep XSD-ordered `pacs.008`/`camt.053`/`pain.001` parsing and zero-float IBAN/BIC validation on hand.
 
 ## Verification & Benchmarks
 
